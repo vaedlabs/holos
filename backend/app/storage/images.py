@@ -22,7 +22,9 @@ import anyio
 
 from app.config.settings import get_settings
 
-LOCAL_ROOT = Path("uploads")
+# backend/uploads, wherever the app is started from: a path relative to the working directory
+# put photos in a different folder for uvicorn, a test run and the CLI (R10)
+LOCAL_ROOT = Path(__file__).resolve().parents[2] / "uploads"
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
 
 
@@ -49,6 +51,7 @@ class ImageStore(Protocol):
 class LocalImageStore:
     def __init__(self, root: Path = LOCAL_ROOT):
         self.root = root
+        root.mkdir(parents=True, exist_ok=True)  # the store makes its own folder, when it's built
 
     def _path(self, key: str) -> Path:
         path = (self.root / checked(key)).resolve()

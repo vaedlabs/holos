@@ -1,13 +1,18 @@
 """The ImageStore (Plan C.8): the local folder and the S3-compatible store behave alike;
-keys can't leave their folder; a failed delete raises so it can be queued."""
+keys can't leave their folder; a failed delete raises so it can be queued; the local folder is
+backend/uploads, made by the store itself (R10)."""
 
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import boto3
 import pytest
 from botocore.stub import Stubber
 
-from app.storage.images import LocalImageStore, S3ImageStore, checked, image_key
+from app.storage.images import LOCAL_ROOT, LocalImageStore, S3ImageStore, checked, image_key
 
 pytestmark = pytest.mark.unit
 
@@ -81,3 +86,22 @@ async def test_s3_partial_delete_failure_raises():
                                                      "Code": "AccessDenied"}]})
     with stub, pytest.raises(RuntimeError):
         await S3ImageStore(client, "b").delete_prefix("users/7/")
+
+
+def test_the_local_store_makes_its_own_folder(tmp_path):
+    root = tmp_path / "photos" / "here"
+    LocalImageStore(root)
+    assert root.is_dir()
+
+
+def test_the_local_folder_is_backend_uploads_wherever_the_app_starts():
+    """A relative folder put photos wherever uvicorn, a test or the CLI was started (R10)."""
+    assert LOCAL_ROOT.is_absolute()
+    assert LOCAL_ROOT == Path(__file__).resolve().parents[2] / "uploads"
+
+
+def test_starting_the_app_makes_no_folder_where_it_starts(tmp_path):
+    backend = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-c", "import app.main"], cwd=tmp_path, check=True,
+                   env={**os.environ, "PYTHONPATH": str(backend)}, capture_output=True)
+    assert list(tmp_path.iterdir()) == []

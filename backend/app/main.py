@@ -6,11 +6,11 @@ Run with uvicorn (docs/project/commands.md). Settings are read and checked befor
 
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app import __version__
 from app.config.settings import get_settings
 from app.dependencies import get_state_store
 from app.middleware.error_handler import register_error_handlers
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Holos API",
     description="AI-powered fitness application with specialized agents",
-    version="0.1.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -89,7 +89,7 @@ app.add_middleware(RequestId, settings=get_settings)
 
 @app.get("/")
 async def root():
-    return {"message": "Holos API", "version": "0.1.0"}
+    return {"message": "Holos API", "version": __version__}
 
 
 @app.get("/health")
@@ -108,6 +108,3 @@ app.include_router(account.router)
 app.include_router(preferences.router)
 app.include_router(conversation.router)
 app.include_router(logs.router)
-
-# Photos are served by GET /conversation/images/{filename}, not as static files
-Path("uploads/images").mkdir(parents=True, exist_ok=True)

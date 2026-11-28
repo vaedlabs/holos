@@ -91,3 +91,13 @@ def test_middleware_order_request_id_headers_cors_then_the_flood_limit():
     # user_middleware lists the outermost first
     assert [m.cls for m in app.user_middleware] == [RequestId, SecurityHeaders, CORSMiddleware,
                                                    FloodLimit]
+
+
+def test_the_version_is_written_once():
+    """app.__version__ is the one place (R10): the API's docs and GET / read it."""
+    from fastapi.testclient import TestClient
+
+    from app import __version__
+
+    assert app.version == __version__
+    assert TestClient(app).get("/").json()["version"] == __version__
