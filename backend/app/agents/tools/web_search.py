@@ -12,7 +12,6 @@ on the normalised query, and a search credit reserved before each real call.
 """
 
 import asyncio
-import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -23,6 +22,7 @@ from pydantic import ValidationError
 
 from app.agents.schemas import Source, WebSearchArgs
 from app.config import limits
+from app.config.settings import get_settings
 from app.data.state_store import StateStore
 from app.guardrails.normalise import normalise_text
 
@@ -154,7 +154,7 @@ def get_web_search(store: StateStore | None) -> WebSearch:
     if _shared is None:
         from tavily import AsyncTavilyClient
 
-        client = AsyncTavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+        client = AsyncTavilyClient(api_key=get_settings().tavily_api_key)
         _shared = WebSearch(client, store)
     return _shared
 

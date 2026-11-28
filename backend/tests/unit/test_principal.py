@@ -17,7 +17,8 @@ CF_PEER_V6 = "2606:4700::6810:84e5"
 def settings(proxy="cloudflare", salt=b"i" * 40) -> Settings:
     return Settings(session_secret=b"s" * 40, ip_salt_secret=salt, app_origin="http://a:3000",
                     api_origin="http://a:8000", trusted_proxy=proxy, turnstile_secret="x",
-                    turnstile_interactive_secret="y", environment="test")
+                    turnstile_interactive_secret="y", environment="test", database_url="postgresql://u:p@localhost:5432/x",
+                    openai_api_key="sk-test")
 
 
 def request(peer: str | None, **headers) -> SimpleNamespace:
@@ -90,7 +91,8 @@ def test_settings_refuse_weak_or_missing_values(monkeypatch):
     base = {"SESSION_SECRET": "s" * 40, "IP_SALT_SECRET": "i" * 40,
             "APP_ORIGIN": "http://localhost:3000", "API_ORIGIN": "http://localhost:8000",
             "TRUSTED_PROXY": "none", "TURNSTILE_SECRET_KEY": "x",
-            "TURNSTILE_INTERACTIVE_SECRET_KEY": "y", "TAVILY_BILLING_DAY": None}
+            "TURNSTILE_INTERACTIVE_SECRET_KEY": "y", "TAVILY_BILLING_DAY": None,
+            "DATABASE_URL": "postgresql://u:p@localhost:5432/x", "OPENAI_API_KEY": "sk-test"}
     monkeypatch.setattr(module, "load_dotenv", lambda: None)
 
     def load(**changes):

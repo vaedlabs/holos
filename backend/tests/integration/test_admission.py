@@ -54,7 +54,8 @@ def settings() -> Settings:
                     api_origin="http://localhost:8000", trusted_proxy="none",
                     turnstile_secret="1x0000000000000000000000000000000AA",
                     turnstile_interactive_secret="1x0000000000000000000000000000000AA",
-                    environment="test")
+                    environment="test", database_url="postgresql://u:p@localhost:5432/x",
+                    openai_api_key="sk-test")
 
 
 @pytest_asyncio.fixture

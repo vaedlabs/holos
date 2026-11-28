@@ -12,7 +12,6 @@ No caller passes a key it got from a request: the routes build keys from the ses
 user ID, and every key is checked here too (no "..", no leading slash).
 """
 
-import os
 import re
 import uuid
 from functools import lru_cache
@@ -20,6 +19,8 @@ from pathlib import Path
 from typing import Protocol
 
 import anyio
+
+from app.config.settings import get_settings
 
 LOCAL_ROOT = Path("uploads")
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
@@ -136,13 +137,12 @@ class S3ImageStore:
 @lru_cache(maxsize=1)
 def get_image_store() -> ImageStore:
     """S3-compatible when OBJECT_STORE_URL is set (B.3), else the local folder."""
-    url = os.getenv("OBJECT_STORE_URL", "").strip()
-    if not url:
+    store = get_settings().object_store
+    if store is None:
         return LocalImageStore()
     import boto3
 
     client = boto3.client(
-        "s3", endpoint_url=url, aws_access_key_id=os.environ["OBJECT_STORE_KEY"],
-        aws_secret_access_key=os.environ["OBJECT_STORE_SECRET"],
-        region_name=os.getenv("OBJECT_STORE_REGION", "auto"))
-    return S3ImageStore(client, os.environ["OBJECT_STORE_BUCKET"])
+        "s3", endpoint_url=store.url, aws_access_key_id=store.key,
+        aws_secret_access_key=store.secret, region_name=store.region)
+    return S3ImageStore(client, store.bucket)

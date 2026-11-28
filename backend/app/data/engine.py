@@ -4,10 +4,8 @@ Both use psycopg 3. Plain `postgresql://` URLs (and old `postgresql+psycopg2://`
 ones) are rewritten to `postgresql+psycopg://`, so an existing .env keeps working.
 """
 
-import os
 from functools import lru_cache
 
-from dotenv import load_dotenv
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -16,6 +14,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import Session, sessionmaker
+
+from app.config.settings import get_settings
 
 # Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11)
 ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": 5}
@@ -36,11 +36,8 @@ def psycopg_url(url: str) -> str:
 
 
 def database_url() -> str:
-    load_dotenv()  # the CLI reads it before anything else loads .env
-    url = os.getenv("DATABASE_URL")
-    if not url:
-        raise RuntimeError("DATABASE_URL is not set")
-    return psycopg_url(url)
+    # From Settings, which loads .env and fails at start-up when it's missing (R10)
+    return psycopg_url(get_settings().database_url)
 
 
 def make_async_engine(url: str) -> AsyncEngine:

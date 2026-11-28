@@ -44,7 +44,8 @@ def settings(**overrides) -> Settings:
     values = dict(session_secret=b"s" * 40, ip_salt_secret=b"i" * 40, app_origin=APP,
                   api_origin="http://localhost:8000", trusted_proxy="none",
                   turnstile_secret=PASS, turnstile_interactive_secret=INTERACTIVE,
-                  environment="test")
+                  environment="test", database_url="postgresql://u:p@localhost:5432/x",
+                    openai_api_key="sk-test")
     return Settings(**{**values, **overrides})
 
 

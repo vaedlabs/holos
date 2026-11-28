@@ -6,7 +6,6 @@ the summary call and web search. Built once per process; tests pass their own.
     services.coaches["physical"].run(...)
 """
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -19,6 +18,7 @@ from app.agents.physical import PhysicalAgent
 from app.agents.schemas import AgentName
 from app.agents.tools.web_search import WebSearch, get_web_search
 from app.config.limits import MENTION_READER
+from app.config.settings import get_settings
 from app.orchestration.router import Router
 from app.providers import Backups, Breakers, GenerateOptions, ResilientProvider, Route
 from app.providers.base import LLMProvider
@@ -71,7 +71,8 @@ def get_services() -> Services:
     from app.dependencies import get_state_store
     from app.providers.openai import OpenAIProvider
 
-    provider = OpenAIProvider(os.environ["OPENAI_API_KEY"],
-                              http_client=httpx.AsyncClient(timeout=120))
-    search = get_web_search(get_state_store()) if os.environ.get("TAVILY_API_KEY") else None
+    settings = get_settings()
+    provider = OpenAIProvider(settings.openai_api_key, http_client=httpx.AsyncClient(timeout=120))
+    # No Tavily key: web search is off and the coaches answer without sources
+    search = get_web_search(get_state_store()) if settings.tavily_api_key else None
     return build_services(provider, search=search)

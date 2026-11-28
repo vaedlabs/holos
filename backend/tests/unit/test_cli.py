@@ -19,7 +19,8 @@ def test_create_invite_prints_the_link(monkeypatch, capsys):
                         app_origin="https://app.example.com", api_origin="https://api.example.com",
                         trusted_proxy="none", turnstile_secret="x",
                         turnstile_interactive_secret="y",
-                        environment="test")
+                        environment="test", database_url="postgresql://u:p@localhost:5432/x",
+                    openai_api_key="sk-test")
     monkeypatch.setattr(cli, "create_invite", fake)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     assert cli.main(["create-invite", "--by", "ved"]) == 0

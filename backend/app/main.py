@@ -36,11 +36,9 @@ from pathlib import Path
 # This must be called before accessing any environment variables
 load_dotenv()
 
-# Configure application-wide logging
-# Log level can be set via LOG_LEVEL environment variable (defaults to INFO)
-# Format includes timestamp, logger name, log level, and message
+# Logging at Settings' level (LOG_LEVEL, checked there); R10b moves this into the lifespan
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
+    level=get_settings().log_level,
     format="[%(asctime)s] %(name)s - %(levelname)s - %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )

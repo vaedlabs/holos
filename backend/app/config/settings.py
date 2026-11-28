@@ -1,17 +1,23 @@
-"""Environment settings for sessions, origins and the client IP (Plan B.3, C.6).
+"""The app's environment, read in one place (Plan B.3, C.6; R10).
 
 Read once at startup. A missing or weak value fails loudly here, not on the
-first request.
+first request. This module is the only one in `app/` that reads the
+environment (a test holds it to that), so a new setting is validated once and
+every reader gets the same value; `alembic/env.py` reads DATABASE_URL itself,
+so migrations run without the app's other secrets.
 """
 
+import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal
 
 from dotenv import load_dotenv
 
 TrustedProxy = Literal["cloudflare", "host", "none"]
+LOG_LEVELS = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
+OBJECT_STORE_PARTS = ("OBJECT_STORE_BUCKET", "OBJECT_STORE_KEY", "OBJECT_STORE_SECRET")
 MIN_SECRET_BYTES = 32
 
 
@@ -19,17 +25,40 @@ class SettingsError(RuntimeError):
     pass
 
 
+def _hidden():
+    """A secret kept out of the object's repr: printed, logged or shown in a failed test's
+    diff, Settings would otherwise write every key and password in full."""
+    return field(repr=False)
+
+
+@dataclass(frozen=True)
+class ObjectStore:
+    """An S3-compatible store for meal photos (B.3); unset, photos stay in a local folder."""
+
+    url: str
+    bucket: str
+    key: str = _hidden()
+    secret: str = _hidden()
+    region: str = "auto"
+
+
 @dataclass(frozen=True)
 class Settings:
-    session_secret: bytes
-    ip_salt_secret: bytes
+    session_secret: bytes = _hidden()
+    ip_salt_secret: bytes = _hidden()
     app_origin: str
     api_origin: str
     trusted_proxy: TrustedProxy
-    turnstile_secret: str
-    turnstile_interactive_secret: str
+    turnstile_secret: str = _hidden()
+    turnstile_interactive_secret: str = _hidden()
     environment: str
+    database_url: str = _hidden()  # carries the database password
+    openai_api_key: str = _hidden()
     tavily_billing_day: int = 1  # day of the month Tavily's credits reset (C.12 month)
+    # Unset: web search is off, coaches answer without it
+    tavily_api_key: str | None = field(default=None, repr=False)
+    object_store: ObjectStore | None = None
+    log_level: str = "INFO"
 
     @property
     def secure_cookies(self) -> bool:
@@ -62,6 +91,27 @@ def _origin(name: str) -> str:
     return value
 
 
+def _object_store() -> ObjectStore | None:
+    url = os.getenv("OBJECT_STORE_URL", "").strip()
+    if not url:
+        return None
+    # Half a store would fail on the first photo: name what's missing now
+    missing = [name for name in OBJECT_STORE_PARTS if not os.getenv(name, "").strip()]
+    if missing:
+        raise SettingsError(f"OBJECT_STORE_URL is set, so {', '.join(missing)} must be too")
+    return ObjectStore(url=url, bucket=os.environ["OBJECT_STORE_BUCKET"].strip(),
+                       key=os.environ["OBJECT_STORE_KEY"].strip(),
+                       secret=os.environ["OBJECT_STORE_SECRET"].strip(),
+                       region=os.getenv("OBJECT_STORE_REGION", "").strip() or "auto")
+
+
+def _log_level() -> str:
+    level = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+    if level not in LOG_LEVELS or not isinstance(logging.getLevelName(level), int):
+        raise SettingsError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}")
+    return level
+
+
 def load_settings() -> Settings:
     load_dotenv()
     proxy = os.getenv("TRUSTED_PROXY", "none").strip()
@@ -85,7 +135,12 @@ def load_settings() -> Settings:
         turnstile_secret=_required("TURNSTILE_SECRET_KEY"),
         turnstile_interactive_secret=_required("TURNSTILE_INTERACTIVE_SECRET_KEY"),
         environment=os.getenv("ENVIRONMENT", "development"),
+        database_url=_required("DATABASE_URL"),
+        openai_api_key=_required("OPENAI_API_KEY"),
         tavily_billing_day=int(billing_day),
+        tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip() or None,
+        object_store=_object_store(),
+        log_level=_log_level(),
     )
 
 
