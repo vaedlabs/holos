@@ -36,3 +36,10 @@ def test_the_old_service_and_schema_folders_stay_gone():
     app/routers/crud/: "schemas" means only agents/schemas.py and the CRUD models."""
     assert not (BACKEND / "app" / "services").exists()
     assert not (BACKEND / "app" / "schemas").exists()
+
+
+def test_ruff_leaves_out_no_app_code():
+    """R10 took every app/ file off the list as it was rewritten; only the old migrations stay,
+    until R13 squashes them."""
+    excluded = tomllib.loads((BACKEND / "ruff.toml").read_text())["extend-exclude"]
+    assert [path for path in excluded if path.startswith("app/")] == []

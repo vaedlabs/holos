@@ -13,15 +13,6 @@ extend-exclude = [
     "alembic/versions/e79813599dcb_add_agent_execution_logs_table.py",
     "alembic/versions/e90710938d2d_add_image_path_to_conversation_messages.py",
     "alembic/versions/f29379640c3d_add_demographics_to_user_preferences.py",
-    "app/main.py",
-    "app/models/__init__.py",
-    "app/models/conversation_message.py",
-    "app/models/medical_history.py",
-    "app/models/mental_fitness_log.py",
-    "app/models/nutrition_log.py",
-    "app/models/user.py",
-    "app/models/user_preferences.py",
-    "app/models/workout_log.py",
 ]
 
 [lint]
