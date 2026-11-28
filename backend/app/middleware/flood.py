@@ -28,7 +28,7 @@ from app.orchestration.principal import client_ip, ip_key
 
 log = logging.getLogger(__name__)
 
-EXEMPT_PATHS = frozenset({"/health"})  # the host's health check calls often, from one IP
+EXEMPT_PATHS = frozenset({"/health", "/ready"})  # a host checks these often, from one IP
 CHECK_TIMEOUT_S = 0.5  # a healthy check takes ~2 ms (p95 3 ms on the dev DB)
 SKIP_AFTER_FAILURE_S = 5.0
 _clock = time.monotonic  # tests move this one, not the event loop's clock

@@ -18,7 +18,7 @@ from app.middleware.flood import FloodLimit
 from app.middleware.headers import SecurityHeaders
 from app.observability.logs import setup_logging
 from app.observability.request_id import RequestId
-from app.routers import account, auth, chat, session
+from app.routers import account, auth, chat, health, session
 from app.routers.crud import conversation, logs, medical, preferences
 from app.routers.errors import ApiError, api_error_handler
 
@@ -87,17 +87,7 @@ app.add_middleware(SecurityHeaders)
 app.add_middleware(RequestId, settings=get_settings)
 
 
-@app.get("/")
-async def root():
-    return {"message": "Holos API", "version": __version__}
-
-
-@app.get("/health")
-async def health():
-    """Liveness: the process answers. No database, so a database outage doesn't restart it."""
-    return {"status": "healthy"}
-
-
+app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(auth.invites_router)
 app.include_router(session.router)

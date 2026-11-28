@@ -44,6 +44,7 @@ ROUTES = sorted((m, r.path) for r in api_routes(main.app) for m in r.methods)
 NO_USER_DATA = {
     ("GET", "/"): "a fixed welcome",
     ("GET", "/health"): "a fixed status",
+    ("GET", "/ready"): "whether the database answers",
     ("POST", "/session/start"): "creates a guest session; reads no one's data",
     ("GET", "/session/csrf"): "the caller's own token, from the caller's own cookie",
     ("POST", "/auth/login"): "checks a password; a wrong one reads nothing",

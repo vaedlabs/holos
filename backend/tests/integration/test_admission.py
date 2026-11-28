@@ -604,6 +604,10 @@ def flood_app(store, cfg, broken=False) -> FastAPI:
     async def health():
         return {"status": "healthy"}
 
+    @app.get("/ready")
+    async def ready():
+        return {"status": "ready"}
+
     class Broken:
         async def hit_rate(self, *a, **k):
             raise ConnectionError("database down")
@@ -655,6 +659,7 @@ async def test_preflights_and_health_checks_do_not_count(store, async_engine):
         preflight = await c.options("/ping", headers={"access-control-request-method": "GET"})
         assert preflight.status_code == 200
         assert (await c.get("/health")).status_code == 200
+        assert (await c.get("/ready")).status_code == 200
     assert await counts(async_engine) == {}
 
 

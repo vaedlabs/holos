@@ -97,3 +97,7 @@ HISTORY_PAGE_MAX = 50
 # Middleware
 FLOOD_REQUESTS_PER_MINUTE = 100
 FLOOD_WINDOW = timedelta(minutes=1)
+
+# Readiness (owner, 28 Nov 2026, Part E #81): GET /ready's wait for the database's answer to
+# SELECT 1 (milliseconds when healthy); past it, "db_not_responding"
+READY_TIMEOUT_S = 1.0
