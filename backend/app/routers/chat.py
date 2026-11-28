@@ -47,6 +47,7 @@ from app.dependencies import (
 )
 from app.guardrails.crisis import CrisisMatch, crisis_check
 from app.observability.background import Outcome, record
+from app.observability.request_id import TRACE_ID
 from app.observability.tracer import Trace
 from app.orchestration import worker
 from app.orchestration.admission import admit
@@ -113,6 +114,7 @@ async def chat_stream(
         raise
     # 8: the stream opens; the request runs on its own from here
     trace_id = admitted.trace_id
+    TRACE_ID.set(trace_id)  # this request's log lines name the trace too (R14)
     live = LiveSink()
     composer = Composer(trace_id, principal.mode, SavedSink(streams, trace_id, live))
     trace = Trace(trace_id, listener=composer.on_trace_step)

@@ -15,3 +15,17 @@ def test_every_file_ruff_leaves_out_exists():
     excluded = tomllib.loads((BACKEND / "ruff.toml").read_text())["extend-exclude"]
     assert excluded  # the list is read, not silently empty
     assert [path for path in excluded if not (BACKEND / path).exists()] == []
+
+
+def test_only_settings_reads_the_environment():
+    """Settings checks each value once at start-up (R10): a module reading os.getenv or
+    os.environ itself would skip that, or read a value Settings rejected. Alembic reads
+    DATABASE_URL itself, so migrations run without the app's other secrets."""
+    allowed = {"app/config/settings.py", "alembic/env.py"}
+    readers = set()
+    for path in [*(BACKEND / "app").rglob("*.py"), BACKEND / "alembic" / "env.py"]:
+        text = path.read_text()
+        if "os.getenv" in text or "os.environ" in text or "load_dotenv(" in text:
+            readers.add(path.relative_to(BACKEND).as_posix())
+    assert "app/config/settings.py" in readers  # the scan sees the code
+    assert readers - allowed == set()

@@ -14,7 +14,7 @@ BASE = {
     "DATABASE_URL": "postgresql://u:p@localhost:5432/x", "OPENAI_API_KEY": "sk-test",
     "TAVILY_API_KEY": None, "LOG_LEVEL": None, "OBJECT_STORE_URL": None,
     "OBJECT_STORE_BUCKET": None, "OBJECT_STORE_KEY": None, "OBJECT_STORE_SECRET": None,
-    "OBJECT_STORE_REGION": None,
+    "OBJECT_STORE_REGION": None, "LOG_FORMAT": None,
 }
 
 
@@ -91,3 +91,15 @@ def test_printing_settings_shows_no_secret(load):
                   "sk-OPENAI-KEY", "tvly-TAVILY-KEY", "STORE-KEY", "STORE-SECRET"):
         assert value not in shown
     assert "https://s3.example.com" in shown and "photos" in shown  # what isn't secret still shows
+
+
+def test_the_log_format_is_text_or_json(load):
+    assert load().log_format == "text"
+    assert load(LOG_FORMAT=" JSON ").log_format == "json"
+    with pytest.raises(SettingsError, match="LOG_FORMAT"):
+        load(LOG_FORMAT="xml")
+
+
+def test_web_search_on_says_only_whether_there_is_a_key(load):
+    assert load().web_search_on is False
+    assert load(TAVILY_API_KEY="tvly-x").web_search_on is True

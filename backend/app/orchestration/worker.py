@@ -18,6 +18,7 @@ import uuid
 from app.config.limits import REQUEST_DEADLINE_S
 from app.data.stream_store import HEARTBEAT_S, RequestEnded, StreamStore
 from app.observability.background import record
+from app.observability.request_id import TRACE_ID
 from app.orchestration.coordinator import ChatJob, run_chat
 from app.orchestration.services import Services
 
@@ -64,6 +65,9 @@ def _reset_for_tests() -> None:
 async def run_job(job: ChatJob, services: Services, streams: StreamStore,
                   contract_version: int) -> None:
     trace_id = job.admitted.trace_id
+    # The job outlives its request: its lines carry the trace (and the request ID the task
+    # was started with), whichever request is reading the stream (R14)
+    TRACE_ID.set(trace_id)
     c = job.composer
     beat = watch = None
     try:

@@ -62,6 +62,11 @@ export class ApiError extends Error {
     this.retryAfter = retryAfter
     this.details = details
     this.fields = fields // a 422's reason for each body field it can name ("not a valid address")
+    // The server's x-request-id for this response: its log lines carry the same ID, so an
+    // error seen here can be found there (R14; owner, 28 Nov 2026: in the header, not the body).
+    // Not the chat's clientRequestId, which the browser makes for retries
+    /** @type {string | null} */
+    this.serverRequestId = null
   }
 }
 
@@ -120,8 +125,10 @@ export async function errorOf(response) {
   const message = typeof body?.message === 'string' && body.message
     ? body.message
     : FALLBACK[response.status] || FALLBACK[response.status >= 500 ? 500 : 403]
-  return new ApiError(response.status, body?.code || `http_${response.status}`, message,
-                      retryAfter, body?.details ?? null, body?.fields ?? null)
+  const error = new ApiError(response.status, body?.code || `http_${response.status}`, message,
+                             retryAfter, body?.details ?? null, body?.fields ?? null)
+  error.serverRequestId = response.headers.get('x-request-id')
+  return error
 }
 
 /** @param {typeof fetch} [fetchImpl] @returns {Promise<string | null>} */

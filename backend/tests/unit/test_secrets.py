@@ -13,18 +13,20 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[2]
 APP = BACKEND / "app"
 
-# Each secret field, and the modules that may read it
+# Each secret field, and the modules that may read it; app/observability/logs.py reads them
+# all, to mask them in every log line (R14)
+LOGS = "app/observability/logs.py"
 USES = {
-    "session_secret": {"app/orchestration/principal.py",  # signs the session cookie
+    "session_secret": {LOGS, "app/orchestration/principal.py",  # derives each CSRF token
                        "app/storage/guest_history.py"},  # signs a guest's history (C.8)
-    "ip_salt_secret": {"app/orchestration/principal.py"},  # hashes the client IP (C.12)
-    "turnstile_secret": {"app/orchestration/sessions.py"},  # verifies a Turnstile token
-    "turnstile_interactive_secret": {"app/orchestration/sessions.py"},
-    "database_url": {"app/data/engine.py"},  # the engines' connection
-    "openai_api_key": {"app/orchestration/services.py"},  # the OpenAI provider
-    "tavily_api_key": {"app/orchestration/services.py",  # whether web search is on
+    "ip_salt_secret": {LOGS, "app/orchestration/principal.py"},  # hashes the client IP (C.12)
+    "turnstile_secret": {LOGS, "app/orchestration/sessions.py"},  # verifies a Turnstile token
+    "turnstile_interactive_secret": {LOGS, "app/orchestration/sessions.py"},
+    "database_url": {LOGS, "app/data/engine.py"},  # the engines' connection
+    "openai_api_key": {LOGS, "app/orchestration/services.py"},  # the OpenAI provider
+    "tavily_api_key": {LOGS, "app/orchestration/services.py",  # whether web search is on
                        "app/agents/tools/web_search.py"},  # the Tavily client
-    "object_store": {"app/storage/images.py"},  # the photo store's credentials
+    "object_store": {LOGS, "app/storage/images.py"},  # the photo store's credentials
 }
 LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 

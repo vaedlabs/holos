@@ -41,6 +41,7 @@ from app.config import limits
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.observability import terms
+from app.observability.request_id import REQUEST_ID
 from app.storage.deletion import retry_deletions
 from app.storage.images import ImageStore
 
@@ -112,6 +113,7 @@ class Jobs:
                 return None
             done = {}
             for name, task in self.tasks().items():
+                REQUEST_ID.set(f"job:{name}")  # its log lines say which task wrote them (R14)
                 try:
                     done[name] = await asyncio.wait_for(task(), TASK_LIMIT_S)
                 except Exception:

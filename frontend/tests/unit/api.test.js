@@ -46,6 +46,15 @@ describe('request', () => {
     expect([error.status, error.code, error.message]).toEqual([409, 'logged', 'This entry is already logged.'])
   })
 
+  it("an error keeps the server's request ID, to find its log lines (R14)", async () => {
+    const { fetchImpl } = fakeFetch([json(500, { code: 'server_error', message: 'Something went wrong.' },
+                                          { 'x-request-id': 'abc123' })])
+    const error = await request('/x', { fetchImpl }).catch((e) => e)
+    expect(error.serverRequestId).toBe('abc123')
+    const { fetchImpl: bare } = fakeFetch([json(404, { code: 'not_found', message: 'No.' })])
+    expect((await request('/x', { fetchImpl: bare }).catch((e) => e)).serverRequestId).toBeNull()
+  })
+
   it('a field error keeps its details', async () => {
     const details = [{ loc: ['body', 'age'], msg: 'too young' }]
     const { fetchImpl } = fakeFetch([json(422, { code: 'bad_request', message: 'Check the form.', details })])

@@ -115,7 +115,7 @@ async def test_a_restart_waits_for_trace_writes(async_engine, monkeypatch):
     monkeypatch.setattr(background, "write", slow)
     background.record(async_engine, background.Outcome(Trace("t-restart"), None, None))
     try:
-        await main.finish_running_requests()
+        await main.shutdown(main.app)
     finally:
         worker._reset_for_tests()
     assert await sql(async_engine, "SELECT trace_id FROM traces") == [("t-restart",)]

@@ -78,14 +78,16 @@ def test_no_route_takes_a_bearer_token():
     assert bearer == []
 
 
-def test_middleware_order_headers_then_cors_then_the_flood_limit():
-    """Outermost first: every response gets the headers, and CORS wraps the flood limit
-    so preflights never count and a flood 429 is readable by the app (C.2 stage 1)."""
+def test_middleware_order_request_id_headers_cors_then_the_flood_limit():
+    """Outermost first: the request ID wraps everything, so every log line and response has
+    it (R14); every response gets the headers; CORS wraps the flood limit so preflights
+    never count and a flood 429 is readable by the app (C.2 stage 1)."""
     from fastapi.middleware.cors import CORSMiddleware
 
     from app.middleware.flood import FloodLimit
     from app.middleware.headers import SecurityHeaders
+    from app.observability.request_id import RequestId
 
     # user_middleware lists the outermost first
-    assert [m.cls for m in app.user_middleware] == [SecurityHeaders, CORSMiddleware,
+    assert [m.cls for m in app.user_middleware] == [RequestId, SecurityHeaders, CORSMiddleware,
                                                    FloodLimit]

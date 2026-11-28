@@ -71,11 +71,12 @@ def register_error_handlers(app) -> None:
     async def general_exception_handler(request: Request, exc: Exception):
         logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
         # Starlette runs this handler outside every add_middleware layer, so the
-        # security headers and CORS (for the app's origin) are added here
+        # security headers, CORS (for the app's origin) and the request ID are added here
         from app.config.settings import get_settings
         from app.middleware.headers import HEADERS
+        from app.observability.request_id import HEADER, REQUEST_ID
 
-        headers = dict(HEADERS)
+        headers = dict(HEADERS) | {HEADER: REQUEST_ID.get()}
         origin = request.headers.get("origin")
         if origin and origin == get_settings().app_origin:
             headers.update({"Access-Control-Allow-Origin": origin,

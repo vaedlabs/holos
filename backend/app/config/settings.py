@@ -16,6 +16,7 @@ from typing import Literal
 from dotenv import load_dotenv
 
 TrustedProxy = Literal["cloudflare", "host", "none"]
+LogFormat = Literal["text", "json"]
 LOG_LEVELS = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
 OBJECT_STORE_PARTS = ("OBJECT_STORE_BUCKET", "OBJECT_STORE_KEY", "OBJECT_STORE_SECRET")
 MIN_SECRET_BYTES = 32
@@ -59,6 +60,12 @@ class Settings:
     tavily_api_key: str | None = field(default=None, repr=False)
     object_store: ObjectStore | None = None
     log_level: str = "INFO"
+    log_format: LogFormat = "text"  # json for a host that collects logs (R14)
+
+    @property
+    def web_search_on(self) -> bool:
+        """What a log line may say about the Tavily key: whether there is one."""
+        return self.tavily_api_key is not None
 
     @property
     def secure_cookies(self) -> bool:
@@ -112,6 +119,13 @@ def _log_level() -> str:
     return level
 
 
+def _log_format() -> LogFormat:
+    value = os.getenv("LOG_FORMAT", "text").strip().lower()
+    if value not in ("text", "json"):
+        raise SettingsError("LOG_FORMAT must be text or json")
+    return value  # type: ignore[return-value]
+
+
 def load_settings() -> Settings:
     load_dotenv()
     proxy = os.getenv("TRUSTED_PROXY", "none").strip()
@@ -141,6 +155,7 @@ def load_settings() -> Settings:
         tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip() or None,
         object_store=_object_store(),
         log_level=_log_level(),
+        log_format=_log_format(),
     )
 
 
