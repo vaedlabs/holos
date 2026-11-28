@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.middleware.error_handler import register_error_handlers
 from app.routers.auth import AcceptInviteRequest
-from app.schemas.preferences import UserPreferencesCreate
+from app.routers.crud.schemas.preferences import UserPreferencesCreate
 
 pytestmark = pytest.mark.unit
 

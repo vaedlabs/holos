@@ -16,12 +16,12 @@ from app.models.mental_fitness_log import MentalFitnessLog
 from app.models.nutrition_log import NutritionLog
 from app.models.user import User
 from app.models.workout_log import WorkoutLog
-from app.routers.errors import ApiError
-from app.schemas.logs import (
+from app.routers.crud.schemas.logs import (
     MentalFitnessLogsListResponse,
     NutritionLogsListResponse,
     WorkoutLogsListResponse,
 )
+from app.routers.errors import ApiError
 
 router = APIRouter(prefix="/logs", tags=["logs"])
 

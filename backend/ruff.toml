@@ -22,8 +22,6 @@ extend-exclude = [
     "app/models/user.py",
     "app/models/user_preferences.py",
     "app/models/workout_log.py",
-    "app/services/medical_service.py",
-    "app/services/user_service.py",
 ]
 
 [lint]

@@ -10,18 +10,21 @@ turn, so a save takes effect on the next message.
 import logging
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.dependencies import get_current_user, get_database
+from app.models.medical_history import MedicalHistory
 from app.models.user import User
 from app.observability.terms import count_saved
+from app.routers.crud.schemas.medical import MedicalHistoryCreate, MedicalHistoryResponse
 from app.routers.errors import ApiError
-from app.schemas.medical import MedicalHistoryCreate, MedicalHistoryResponse
-from app.services.medical_service import get_medical_history, update_medical_history
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/medical", tags=["medical"])
+
+FIELDS = ("conditions", "limitations", "medications", "notes")
 
 
 @router.get("/history", response_model=MedicalHistoryResponse)
@@ -29,7 +32,7 @@ def get_medical_history_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_database),
 ):
-    medical_history = get_medical_history(current_user.id, db)
+    medical_history = _history(current_user.id, db)
     if medical_history is None:
         raise ApiError(404, "not_found", "There is no medical history yet.")
     return medical_history
@@ -42,12 +45,30 @@ def create_or_update_medical_history(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_database),
 ):
-    old = get_medical_history(current_user.id, db)
+    old = _history(current_user.id, db)
     before = {f: getattr(old, f, None) for f in ("conditions", "limitations")}
-    medical_history = update_medical_history(
-        user_id=current_user.id, data=medical_data.model_dump(exclude_none=True), db=db)
+    medical_history = _save(current_user.id, medical_data.model_dump(exclude_none=True), db)
     _count_unresolved(db, before, medical_history)
     return medical_history
+
+
+def _history(user_id: int, db: Session) -> MedicalHistory | None:
+    return db.scalar(select(MedicalHistory).where(MedicalHistory.user_id == user_id))
+
+
+def _save(user_id: int, data: dict, db: Session) -> MedicalHistory:
+    """Only the fields sent change; the first save creates the record."""
+    history = _history(user_id, db)
+    if history is None:
+        history = MedicalHistory(user_id=user_id, **{f: data.get(f) for f in FIELDS})
+        db.add(history)
+    else:
+        for field in FIELDS:
+            if field in data:
+                setattr(history, field, data[field])
+    db.commit()
+    db.refresh(history)
+    return history
 
 
 def _count_unresolved(db: Session, before: dict, saved) -> None:

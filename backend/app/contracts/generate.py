@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from app.agents import schemas
 from app.guardrails.loader import get_guardrails
 from app.orchestration.sessions import SessionView
-from app.schemas import logs
+from app.routers.crud.schemas import logs
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "contracts"
 

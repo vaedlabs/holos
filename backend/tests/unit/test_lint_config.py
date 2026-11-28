@@ -29,3 +29,10 @@ def test_only_settings_reads_the_environment():
             readers.add(path.relative_to(BACKEND).as_posix())
     assert "app/config/settings.py" in readers  # the scan sees the code
     assert readers - allowed == set()
+
+
+def test_the_old_service_and_schema_folders_stay_gone():
+    """R10 folded app/services/ into its two routers and moved app/schemas/ under
+    app/routers/crud/: "schemas" means only agents/schemas.py and the CRUD models."""
+    assert not (BACKEND / "app" / "services").exists()
+    assert not (BACKEND / "app" / "schemas").exists()
