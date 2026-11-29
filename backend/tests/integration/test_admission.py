@@ -578,12 +578,12 @@ async def test_an_image_request_over_a_cap_is_refused_before_the_image_is_decode
             f"filename=\"m.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").encode() + _jpeg() + (
             f"\r\n--{boundary}--\r\n").encode()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: me.raw_session_id}) as client:
         response = await client.post(
             "/chat", content=body,
             headers={"content-type": f"multipart/form-data; boundary={boundary}",
-                     "origin": APP, "x-csrf-token": csrf_token(me.raw_session_id, cfg)},
-            cookies={cfg.session_cookie: me.raw_session_id})
+                     "origin": APP, "x-csrf-token": csrf_token(me.raw_session_id, cfg)})
     assert response.status_code == 429
     assert response.json()["code"] == "cap_reached"
     assert response.headers["retry-after"] == str(response.json()["retry_after"])

@@ -51,6 +51,9 @@ def test_a_crud_route_never_runs_sync_database_work_on_the_event_loop(method, ro
 
 def test_the_crud_sessions_come_from_their_own_pool(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/x")
+    # An engine an earlier test left cached is closed, not dropped with its connections open
+    if get_sync_engine.cache_info().currsize:
+        get_sync_engine().dispose()
     get_sync_engine.cache_clear()
     get_sync_sessionmaker.cache_clear()
     try:

@@ -89,6 +89,9 @@ def no_dev_database():
                        module.get_sync_sessionmaker):
             cached.cache_clear()
         yield
+    # Its pooled connections closed, not left to garbage collection at exit
+    if module.get_sync_engine.cache_info().currsize:
+        module.get_sync_engine().dispose()
     for cached in (module.get_sync_engine, module.get_async_engine, module.get_sync_sessionmaker):
         cached.cache_clear()
 

@@ -87,7 +87,9 @@ jobs:
         run: python -m app.contracts.generate --check
       - name: Migrations build an empty database
         run: alembic upgrade head
-      - run: pytest -m "not paid and not load"
+      # Coverage of app/ (backend/.coveragerc): under fail_under the run fails (R11)
+      - name: Tests, with coverage
+        run: pytest -m "not paid and not load" --cov --cov-report=term
 
   frontend:
     runs-on: ubuntu-latest

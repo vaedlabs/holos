@@ -68,9 +68,9 @@ async def _request(store, streams, principal, events: int, final: bool) -> uuid.
 async def _get(app, principal, path: str, **headers) -> httpx.Response:
     cfg = settings()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
-        return await client.get(path, headers=headers,
-                                cookies={cfg.session_cookie: principal.raw_session_id})
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: principal.raw_session_id}) as client:
+        return await client.get(path, headers=headers)
 
 
 def _seqs(body: str) -> list[int]:

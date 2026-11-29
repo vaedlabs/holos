@@ -136,10 +136,11 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
         headers = {"content-type": "multipart/form-data; boundary=holosboundary",
                    "origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://testserver", timeout=30) as client:
+                                     base_url="http://testserver", timeout=30,
+                                     cookies={cfg.session_cookie: principal.raw_session_id}
+                                     ) as client:
             r = await client.post("/agents/chat/stream", content=form(payload),
-                                  headers=headers,
-                                  cookies={cfg.session_cookie: principal.raw_session_id})
+                                  headers=headers)
         return Run(r.status_code, _parse(r.text), time.monotonic() - started)
     body = form(payload)
     chunks = [{"type": "http.request", "body": body, "more_body": False}]

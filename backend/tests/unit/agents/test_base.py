@@ -284,8 +284,10 @@ async def test_an_unknown_catalogue_id_is_malformed_and_retried():
         kind="plan", summary="ok", notes=[], source_ids=[], follow_up=None, risk_flag=False,
         items=[ExerciseItem.model_construct(catalogue_id="moon_squat", sets=1, reps=1,
                                             duration_s=None, intensity="low", note="")])
-    agent, fake = _agent(PhysicalAgent, _result(bad), _result(_physical("glute_bridge")))
-    result = await agent.run(_run())
+    # Pydantic warns on serialising an ID its enum doesn't hold: the bad reply is the point
+    with pytest.warns(UserWarning, match="catalogue_id"):
+        agent, fake = _agent(PhysicalAgent, _result(bad), _result(_physical("glute_bridge")))
+        result = await agent.run(_run())
     assert len(fake.calls) == 2 and result.reply.items[0].catalogue_id == "glute_bridge"
     assert "Not a known catalogue item" in fake.calls[1].messages[-1].text
 

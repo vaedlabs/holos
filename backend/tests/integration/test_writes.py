@@ -103,11 +103,11 @@ def _writes_app(store, async_engine, models):
 async def _confirm(app, principal, write_id, body=None) -> httpx.Response:
     cfg = settings()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: principal.raw_session_id}) as client:
         return await client.post(
             f"/agents/writes/{write_id}/confirm", json=body,
-            headers={"origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)},
-            cookies={cfg.session_cookie: principal.raw_session_id})
+            headers={"origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)})
 
 
 def _line(write: dict, tz=UTC_ZONE) -> str:
@@ -173,7 +173,9 @@ async def test_an_injected_squat_log_waits_for_confirmation_with_its_warning(sto
 async def test_an_entry_the_gate_cant_read_is_refused():
     gate_write = staging.write_gate(None)
     args = LogWorkoutArgs.model_construct(**{**BRIDGES, "catalogue_id": "no_such_exercise"})
-    checked = await gate_write("workout", args, None)
+    # Pydantic warns on serialising an ID its enum doesn't hold: the bad entry is the point
+    with pytest.warns(UserWarning, match="catalogue_id"):
+        checked = await gate_write("workout", args, None)
     assert not checked.allowed and checked.reason
 
 
@@ -410,11 +412,11 @@ async def test_a_held_entry_is_never_called_refused_or_saved(store, async_engine
 async def _discard(app, principal, write_id) -> httpx.Response:
     cfg = settings()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: principal.raw_session_id}) as client:
         return await client.post(
             f"/agents/writes/{write_id}/discard",
-            headers={"origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)},
-            cookies={cfg.session_cookie: principal.raw_session_id})
+            headers={"origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)})
 
 
 async def _held(store, me, kind="meal", args=None, trace="t-held") -> str:
@@ -781,10 +783,10 @@ async def test_confirm_needs_the_csrf_token(store, async_engine):
     app.dependency_overrides[get_settings] = settings
     cfg = settings()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: me.raw_session_id}) as client:
         response = await client.post(f"/agents/writes/{write_id}/confirm",
-                                     headers={"origin": APP},
-                                     cookies={cfg.session_cookie: me.raw_session_id})
+                                     headers={"origin": APP})
     assert response.status_code == 403
     assert await _count(async_engine, "workout_logs") == 0
 
@@ -961,9 +963,9 @@ async def test_a_reconnect_sees_what_was_logged(store, async_engine):
     await _settled()
     cfg = settings()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver") as client:
-        again = await client.get(f"/agents/chat/stream/{rid}?after=-1",
-                                 cookies={cfg.session_cookie: me.raw_session_id})
+                                 base_url="http://testserver",
+                                 cookies={cfg.session_cookie: me.raw_session_id}) as client:
+        again = await client.get(f"/agents/chat/stream/{rid}?after=-1")
     assert [e for e in _events(again) if e[0] == "committed"] == [
         e for e in live if e[0] == "committed"]
 

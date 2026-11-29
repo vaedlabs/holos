@@ -166,9 +166,10 @@ async def _post(app, principal, payload, image=None, csrf=True, origin=APP):
         headers["x-csrf-token"] = csrf_token(principal.raw_session_id, cfg)
     cookies = {cfg.session_cookie: principal.raw_session_id} if principal else {}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver", timeout=30) as client:
+                                 base_url="http://testserver", timeout=30,
+                                 cookies=cookies) as client:
         return await client.post("/agents/chat/stream", content=form(payload, image),
-                                 headers=headers, cookies=cookies)
+                                 headers=headers)
 
 
 def _events(response) -> list[tuple[str, dict]]:

@@ -1,0 +1,12 @@
+# Coverage of app/ on the push suite (R11): CI fails under fail_under
+[run]
+source = app
+branch = true
+# Without these the async code's lines run under greenlets read as missed (lesson L12)
+concurrency = greenlet,thread
+
+[report]
+show_missing = true
+skip_covered = true
+# 97% when set (29 Nov 2026), less a 2-point margin; lowering it is the owner's call
+fail_under = 95
