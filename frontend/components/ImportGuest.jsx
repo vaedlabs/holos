@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { importGuest } from '@/lib/api'
-import { guestStore } from '@/lib/guestStore'
+import { guestStore, sharedTurns } from '@/lib/guestStore'
 
 /**
  * A guest's data still in this browser, offered to the account that signed in (C.18, P5.4).
@@ -35,7 +35,7 @@ export default function ImportGuest({ onImported, store: given = null }) {
 
   if (!open) return null
   const data = store.data()
-  const messages = data.turns.length
+  const messages = sharedTurns(data.turns).length // a crisis turn isn't imported (E085)
   const logs = data.logs.length
 
   const save = async () => {

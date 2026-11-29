@@ -163,7 +163,7 @@ function Chat({ guest }) {
       // Earlier cards this answer's entries replaced say so at once, not after a reload: a guest's
       // redraw from the store (D064); an account's waiting ones of the same kind are marked as the
       // server marks them (D067)
-      const replaced = store ? store.recordTurn(events) : []
+      const replaced = store ? store.recordTurn(events, message) : []
       const shown = new Map(store ? store.data().turns.map((t) => [t.trace_id, t.display]) : [])
       const kinds = guest ? new Set() : heldKinds(events)
       setEntries((prev) => prev.map((e) => {

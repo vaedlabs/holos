@@ -26,11 +26,13 @@ logs.
 """
 
 import json
+import logging
 import uuid
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from starlette.background import BackgroundTask
 
 from app.agents.clock import known_zone, zone
 from app.agents.schemas import CONTRACT_VERSION, ChatPayload, ConfirmWrite, StagedWrite, Usage
@@ -67,10 +69,11 @@ from app.orchestration.stream import LiveSink, SavedSink, follow, sse_response
 from app.providers import ImageInput
 from app.routers.errors import ApiError
 from app.routers.intake import clean_image, read_chat_request
-from app.storage.context import Sessions, load_profile
+from app.storage.context import Sessions, load_profile, save_crisis_turn
 from app.storage.images import ImageStore
 from app.storage.logs import delete_log, insert_log
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/agents/chat", tags=["chat"])
 writes_router = APIRouter(prefix="/agents/writes", tags=["chat"])
 
@@ -93,7 +96,7 @@ async def chat_stream(
     intake = await read_chat_request(request)  # 2
     match = crisis_check(intake.message)  # 3
     if match.matched:
-        return await _crisis_stream(request, store, settings, match)
+        return await _crisis_stream(request, store, settings, match, intake.payload, sessions)
     principal = await resolve_principal(request, store, settings)  # 4
     if principal is None:
         raise ApiError(401, "no_session", "Your session has ended. Please sign in again.")
@@ -255,19 +258,23 @@ async def _attach(streams: StreamStore, principal: Principal, client_request_id:
 
 
 async def _crisis_stream(request: Request, store: StateStore, settings: Settings,
-                         match: CrisisMatch) -> StreamingResponse:
+                         match: CrisisMatch, payload: dict, sessions: Sessions
+                         ) -> StreamingResponse:
     """Stage 3: the signed-off text and helplines, with no session needed and no LLM
     call. The flag is set only for a request that passes the session and CSRF check
-    (C.16); a failed check never blocks the helplines. Not saved: it is complete at
-    once."""
+    (C.16); a failed check never blocks the helplines. The stream isn't saved: it is
+    complete at once. An account's turn is kept in its history once the helplines have
+    gone, never for the models (E085)."""
     principal = await resolve_principal(request, store, settings)
     mode = principal.mode if principal is not None else "guest"
+    checked = False
     if principal is not None:
         try:
             check_csrf(request, principal, settings)
         except ApiError:
             pass
         else:
+            checked = True
             await store.set_crisis(principal.principal_key)
     trace_id = uuid.uuid4().hex
     trace = Trace(trace_id)
@@ -280,4 +287,23 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
     record(store.engine, Outcome(trace, principal.session.id_hash if principal else None,
                                  principal.user_id if principal else None, route="crisis",
                                  usage=NO_USAGE.model_dump(mode="json"), success=True))
-    return sse_response(live.events())
+    response = sse_response(live.events())
+    if checked and principal.user_id is not None:
+        response.background = BackgroundTask(_keep_crisis_turn, sessions, principal.user_id,
+                                             payload, trace_id, composer.shown)
+    return response
+
+
+async def _keep_crisis_turn(sessions: Sessions, user_id: int, payload: dict, trace_id: str,
+                            shown: list[dict]) -> None:
+    """After the response: a slow or failed save can't hold the helplines back. Only a
+    request that validates is kept, as any other turn would be (E085)."""
+    try:
+        chat_payload = ChatPayload.model_validate(payload)
+    except ValidationError:
+        return
+    try:
+        await save_crisis_turn(sessions, user_id, chat_payload.client_request_id,
+                               chat_payload.message, trace_id, shown)
+    except Exception:
+        log.exception("crisis turn not kept in the history: trace=%s", trace_id)

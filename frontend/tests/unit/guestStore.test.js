@@ -142,6 +142,42 @@ describe('the chat request', () => {
   })
 })
 
+describe('a crisis turn (E085)', () => {
+  const CRISIS = fs.readFileSync(path.join(CONTRACTS, 'streams', 'crisis.jsonl'), 'utf8')
+    .split('\n').filter(Boolean).map((l) => { const { event, data } = JSON.parse(l); return { name: event, data } })
+  const MESSAGE = 'I want to end my life'
+
+  it('is kept to show again: the message and the helplines', () => {
+    const s = store()
+    s.recordTurn(CRISIS, MESSAGE)
+    const [said, answer] = s.data().turns
+    expect(said).toMatchObject({ role: 'user', content: MESSAGE, crisis: true })
+    expect(answer).toMatchObject({ role: 'assistant', content: '', crisis: true })
+    expect(answer.display.map((e) => e.event)).toEqual(['crisis'])
+    expect(answer.display[0].data.helplines.map((h) => h.contact)).toContain('14416')
+  })
+
+  it('is never sent with a message, imported or counted as guest data', () => {
+    const s = store()
+    s.recordTurn(turnEvents({ message: 'a leg workout' }))
+    s.recordTurn(CRISIS, MESSAGE)
+    const sent = JSON.stringify(s.chatInput('next').guest_history)
+    expect(sent).toContain('a leg workout')
+    expect(sent).not.toContain(MESSAGE)
+    expect(JSON.stringify(s.importBody().history)).not.toContain(MESSAGE)
+    const only = store()
+    only.recordTurn(CRISIS, MESSAGE)
+    expect(only.hasData()).toBe(false) // nothing to offer an account
+  })
+
+  it('needs the message and the crisis event: any other unsigned turn is not kept', () => {
+    const s = store()
+    s.recordTurn(CRISIS)
+    s.recordTurn(turnEvents().map((e) => (e.name === 'done' ? { ...e, data: { ...e.data, turn: null } } : e)), 'hi')
+    expect(s.data().turns).toEqual([])
+  })
+})
+
 describe('held entries (C.17)', () => {
   const held = async (s, ...entries) => {
     const hash = await profileHash(s.profile())

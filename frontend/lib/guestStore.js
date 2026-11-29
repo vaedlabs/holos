@@ -36,7 +36,7 @@ import { signOut } from './api'
  * @typedef {import('../types/contracts').TraceView} TraceView
  * @typedef {import('../types/contracts').ImportPayload} ImportPayload
  * @typedef {import('../types/contracts/history_page').StagedWrite} StagedWrite
- * @typedef {HistoryTurn & { trace_id?: string, display?: ShownEvent[] | null }} StoredTurn
+ * @typedef {HistoryTurn & { trace_id?: string, display?: ShownEvent[] | null, crisis?: boolean }} StoredTurn
  * @typedef {{ id: string, entry: StagedWrite, at: string }} StoredLog
  * @typedef {import('../types/contracts/history_page').LogMealArgs['meal']} MealType
  * @typedef {Omit<CardData, 'entry' | 'attributes'> & { id: string, turn: string, card: number,
@@ -181,7 +181,7 @@ export function guestStore(storage = globalThis.localStorage,
     /** @param {string} message @param {Record<string, unknown>} [extra] */
     chatInput(message, extra = {}) {
       const data = read()
-      const history = data.turns.slice(-LIMITS.turnsSent).map(historyTurn)
+      const history = sharedTurns(data.turns).slice(-LIMITS.turnsSent).map(historyTurn)
       const since = now().getTime() - LIMITS.logsDays * 86_400_000
       const logs = data.logs.filter((l) => new Date(l.at).getTime() >= since)
         .slice(-LIMITS.logsSent)
@@ -191,15 +191,16 @@ export function guestStore(storage = globalThis.localStorage,
 
     /**
      * A finished turn (`done`): the signed exchange, what was shown, logs and held entries.
-     * Returns the trace IDs of earlier turns whose cards a newer entry replaced, so the chat
-     * can redraw them at once (D064).
+     * A crisis turn has no signed exchange: it is kept to show again, marked so it is never
+     * sent, imported or counted (E085). Returns the trace IDs of earlier turns whose cards a
+     * newer entry replaced, so the chat can redraw them at once (D064).
      * @param {ChatEvent[]} events
+     * @param {string} [message] the person's message, for a crisis turn
      * @returns {string[]}
      */
-    recordTurn(events) {
+    recordTurn(events, message = '') {
       const done = events.find((e) => e.name === 'done')
-      if (!done?.data.turn || !done.data.said) return []
-      const data = read()
+      if (!done) return []
       const traceId = done.data.trace_id
       /** @type {ShownEvent[]} */
       const display = events.filter((e) => SHOWN.has(e.name)).map(({ name, data: d }) => {
@@ -207,6 +208,16 @@ export function guestStore(storage = globalThis.localStorage,
         return /** @type {ShownEvent} */ ({
           event: name, data: name === 'pending_write' ? { ...shown, state: 'waiting' } : shown })
       })
+      if (!done.data.turn || !done.data.said) {
+        if (!message || !display.some((e) => e.event === 'crisis')) return []
+        const data = read()
+        const ts = now().toISOString()
+        data.turns.push({ role: 'user', content: message, ts, crisis: true },
+                        { role: 'assistant', content: '', ts, trace_id: traceId, display, crisis: true })
+        write(data)
+        return []
+      }
+      const data = read()
       data.turns.push(done.data.said) // the server's copy, as signed: never rewritten here
       data.turns.push({ ...done.data.turn, trace_id: traceId, display })
 
@@ -299,7 +310,7 @@ export function guestStore(storage = globalThis.localStorage,
     /** @returns {ImportPayload} */
     importBody(importId = crypto.randomUUID()) {
       const data = read()
-      const history = data.turns.slice(-LIMITS.importTurns).map((t) => ({
+      const history = sharedTurns(data.turns).slice(-LIMITS.importTurns).map((t) => ({
         ...historyTurn(t), ...(t.role === 'assistant' && t.display ? { display: t.display } : {}),
       }))
       const body = { import_id: importId, profile: data.profile, history,
@@ -319,7 +330,7 @@ export function guestStore(storage = globalThis.localStorage,
     /** Anything a guest left here that an account could take: a profile, turns or logs. */
     hasData() {
       const data = read()
-      return Boolean(data.profile) || data.turns.length > 0 || data.logs.length > 0
+      return Boolean(data.profile) || sharedTurns(data.turns).length > 0 || data.logs.length > 0
     },
 
     /** Saved or discarded after sign-in: the browser copy goes, the account's session stays. */
@@ -328,6 +339,14 @@ export function guestStore(storage = globalThis.localStorage,
     },
   }
 }
+
+/**
+ * The turns that are sent, imported and counted: a crisis turn is only shown again (E085).
+ * @template {{ crisis?: boolean }} T
+ * @param {T[]} turns
+ * @returns {T[]}
+ */
+export const sharedTurns = (turns) => turns.filter((t) => !t.crisis)
 
 /** A turn as the server reads it (HistoryTurn), exactly as signed: no display, no trace ID. */
 /** @param {StoredTurn} turn @returns {HistoryTurn} */

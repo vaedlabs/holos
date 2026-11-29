@@ -64,6 +64,18 @@ describe('a crisis message', () => {
     expect(cards()).toHaveLength(1)
   })
 
+  it("a guest's crisis turn is still there when the chat opens again (E085)", async () => {
+    const server = held()
+    render(<ChatPage />)
+    await act(async () => say('I want to end my life'))
+    await act(async () => SAMPLE.forEach(server.emit))
+    await act(async () => server.finish({ outcome: 'done' }))
+    cleanup()
+    render(<ChatPage />) // a reload: from this browser's store
+    expect(screen.getByText('I want to end my life')).toBeTruthy()
+    expect(cards()).toHaveLength(1)
+  })
+
   it('keeps the helplines when sending fails', async () => {
     const server = held()
     render(<ChatPage />)

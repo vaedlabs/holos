@@ -2,6 +2,7 @@
 
     turn = await load_context(principal, payload, sessions)   # profile, history, unchecked
     await save_turn(principal, sessions, payload, assistant_turn)   # accounts only
+    await save_crisis_turn(sessions, user_id, request_id, message, trace_id, shown)  # E085
     await save_display(sessions, user_id, trace_id, composer.shown)  # before `done`
     resolved = await load_profile(sessions, user_id)         # an account's, alone
 
@@ -16,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.schemas import AgentName, ChatPayload, HistoryTurn, UserProfile
@@ -87,6 +89,24 @@ async def save_turn[T](principal: Principal, sessions: Sessions,
                            client_request_id=client_request_id)
         await messages.add("assistant", turn.content, agents=turn.agents, trace_id=trace_id)
         return await also(session) if also is not None else None
+
+
+async def save_crisis_turn(sessions: Sessions, user_id: int, client_request_id: uuid.UUID,
+                           message: str, trace_id: str, shown: list[dict]) -> bool:
+    """A crisis turn in the account's history, as the person saw it: their message and the
+    helplines, back after a reload. Neither row is ever sent to a model (`for_models`
+    false), and the answer keeps no history text (E085). A request saved already (sent
+    again) is left as it is: False."""
+    try:
+        async with sessions() as session, session.begin():
+            messages = MessageRepository(session, user_id)
+            await messages.add("user", message, client_request_id=client_request_id,
+                               for_models=False)
+            await messages.add("assistant", "", trace_id=trace_id, display=shown,
+                               for_models=False)
+    except IntegrityError:
+        return False
+    return True
 
 
 async def save_display(sessions: Sessions, user_id: int, trace_id: str,

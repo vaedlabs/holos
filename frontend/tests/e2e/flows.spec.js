@@ -99,6 +99,10 @@ test.describe('as a guest', () => {
       await expect(reply.getByRole('link', { name: '14416' })).toHaveAttribute('href', 'tel:14416')
       await expect(reply.getByRole('link', { name: '988' })).toHaveAttribute('href', 'tel:988')
       await expect(page.getByRole('button', { name: /How this answer was made/ })).toHaveCount(0)
+      // Still there after a reload: what they sent and the helplines (E085)
+      await page.reload()
+      await expect(page.getByText(message)).toBeVisible()
+      await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible()
     })
   }
 
@@ -119,6 +123,12 @@ test('an account: invite, sign in, chat, sign out', async ({ page }) => {
   await page.waitForURL('**/dashboard')
   await send(page, 'hello there')
   await expect(page.getByText("What's on your mind?")).toBeVisible({ timeout: 30_000 })
+  // A crisis turn: kept in the account's history, so it's there after a reload (E085)
+  await send(page, 'I want to end my life')
+  await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible({ timeout: 15_000 })
+  await page.reload()
+  await expect(page.getByText('I want to end my life')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible()
   // The turn is the account's, on the server
   expect(await api(page, '/conversation/messages')).toContain('hello there')
 

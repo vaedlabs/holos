@@ -10,7 +10,18 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    true,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
@@ -47,5 +58,9 @@ class ConversationMessage(Base):
     client_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # When the retention task deleted this message's photo (R16): the history says so
     photo_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # False: shown in the person's history but never in what the models read. A crisis turn
+    # (R17, E085): the person sees what they sent and the helplines after a reload, and the
+    # 30-minute crisis flag, not the history, shapes the replies that follow (C.16)
+    for_models: Mapped[bool] = mapped_column(Boolean, server_default=true())
 
     user: Mapped["User"] = relationship(back_populates="conversation_messages")

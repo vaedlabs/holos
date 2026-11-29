@@ -22,6 +22,8 @@ from app.database import Base
 from .conftest import BACKEND, alembic, reset_schema
 
 BASELINE = "9e2856383f89"
+# The newest revision: the baseline until R17 added the first one after it
+HEAD = ScriptDirectory(str(BACKEND / "alembic")).get_current_head()
 
 
 @pytest.fixture
@@ -45,7 +47,7 @@ def _version(engine) -> str:
 def test_an_empty_database_builds_to_the_models(fresh):
     alembic("upgrade", "head")
     assert _tables(fresh) == set(Base.metadata.tables)
-    assert _version(fresh) == BASELINE
+    assert _version(fresh) == HEAD
 
 
 def test_the_baseline_is_the_only_revision_without_a_parent():
@@ -59,7 +61,7 @@ def test_the_baseline_is_the_only_revision_without_a_parent():
 
 def test_the_baseline_refuses_to_be_downgraded(fresh):
     """Undoing the baseline would drop every table (owner, Part E #81 (8)): it refuses, and
-    the database is left as it was."""
+    the database is left as it was, the revisions after the baseline included."""
     alembic("upgrade", "head")
     with fresh.begin() as conn:
         conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
@@ -67,7 +69,9 @@ def test_the_baseline_refuses_to_be_downgraded(fresh):
     with pytest.raises(RuntimeError, match="can't be downgraded"):
         alembic("downgrade", "base")
     assert _tables(fresh) == set(Base.metadata.tables)
-    assert _version(fresh) == BASELINE
+    assert _version(fresh) == HEAD
+    columns = {c["name"] for c in inspect(fresh).get_columns("conversation_messages")}
+    assert "for_models" in columns  # R17's revision, not undone either
     with fresh.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM users")).scalar() == 1
 
@@ -207,3 +211,23 @@ def test_deleting_a_user_cascades_everywhere(clean):
                 ).scalar()
                 assert left == 0, f"{table.name}.{column.name}: rows left for the deleted user"
                 assert other == 1, f"{table.name}.{column.name}: the other user's row was lost"
+
+
+def test_a_crisis_turn_column_defaults_to_readable_by_the_models(fresh):
+    """R17 (E085): every message written before it, or without saying, stays in what the
+    models read; its downgrade removes only that column."""
+    alembic("upgrade", BASELINE)
+    with fresh.begin() as conn:
+        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
+                          "VALUES (1, 'a@x.io', 'a', 'h')"))
+        conn.execute(text("INSERT INTO conversation_messages (user_id, role, content) "
+                          "VALUES (1, 'user', 'before R17')"))
+    alembic("upgrade", "head")
+    with fresh.connect() as conn:
+        assert conn.execute(text("SELECT for_models FROM conversation_messages")).scalar()
+    alembic("downgrade", BASELINE)
+    columns = {c["name"] for c in inspect(fresh).get_columns("conversation_messages")}
+    assert "for_models" not in columns
+    with fresh.connect() as conn:
+        assert conn.execute(text("SELECT content FROM conversation_messages")).scalar() == (
+            "before R17")
