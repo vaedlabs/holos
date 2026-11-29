@@ -26,4 +26,5 @@ coverage.xml
 
 # Runtime data
 uploads/
+uploads-e2e/
 *.log

@@ -1,6 +1,7 @@
 """Alembic's environment: which database, and the models autogenerate compares against.
 
-The URL is the caller's (`config.attributes["url"]`, the integration tests) or DATABASE_URL.
+The URL is the caller's (`config.attributes["url"]`: the integration and browser tests) or
+DATABASE_URL.
 Alembic reads it itself, so migrations run without the app's other secrets (R10). It is
 never printed or logged: it carries the database password.
 """
@@ -23,8 +24,12 @@ from app.data.engine import psycopg_url  # noqa: E402
 from app.database import Base  # noqa: E402
 
 config = context.config
-load_dotenv()
-database_url = config.attributes.get("url") or os.getenv("DATABASE_URL")
+database_url = config.attributes.get("url")
+if not database_url:
+    # Only without the caller's URL: .env also holds the model and search keys, which a
+    # caller's run never needs in its environment (the browser tests, P5.7)
+    load_dotenv()
+    database_url = os.getenv("DATABASE_URL")
 if not database_url:
     raise RuntimeError("DATABASE_URL is not set")
 # psycopg 3 driver; "%" doubled because the ini parser reads it as interpolation

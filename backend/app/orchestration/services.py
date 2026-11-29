@@ -69,9 +69,15 @@ def build_services(provider: LLMProvider, *, search: WebSearch | None = None,
 @lru_cache(maxsize=1)
 def get_services() -> Services:
     from app.dependencies import get_state_store
-    from app.providers.openai import OpenAIProvider
 
     settings = get_settings()
+    if settings.llm_mode == "fake":
+        # The browser tests: scripted models and search, no client and no key (P5.7)
+        from app.orchestration.fake_mode import fake_services
+
+        return fake_services(get_state_store())
+    from app.providers.openai import OpenAIProvider
+
     provider = OpenAIProvider(settings.openai_api_key, http_client=httpx.AsyncClient(timeout=120))
     # No Tavily key: web search is off and the coaches answer without sources
     search = get_web_search(get_state_store()) if settings.tavily_api_key else None

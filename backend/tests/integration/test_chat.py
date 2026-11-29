@@ -406,6 +406,40 @@ def _reads(*sentences):
     return _result(reply)
 
 
+def _explained():
+    return _result(PhysicalReply(kind="answer", summary="Squats load the knee too much for "
+                                 "your injury, so I've left them out.", items=[], notes=[],
+                                 source_ids=[], follow_up=None, risk_flag=False))
+
+
+@pytest.mark.parametrize(("path", "after"), [
+    ("retried", [_physical("glute_bridge")]),  # the retry's plan passes
+    ("explained", [_physical("back_squat"), _explained()]),  # nothing safe: it says why
+    ("failed", [BadRequest("bad request")]),  # the retry fails: no reply at all
+])
+async def test_a_block_is_in_the_persons_trace_whatever_the_retry_does(
+        store, async_engine, path, after):
+    """Owner, 29 Nov 2026 (E083): found in P5.7's browser run, a plan whose squats the
+    retry replaced came with a trace that named no rule. The block shows on every path."""
+    models = Models(router=[_route("physical")],
+                    physical=[_physical("back_squat", "glute_bridge"), *after])
+    events = _events(await _post(_app(store, async_engine, models), await guest(store),
+                                 _payload("leg workout", guest_history=[], guest_profile={
+                                     "condition_ids": ["knee_ligament_injury"],
+                                     "allergen_tags": [], "diet_tags": [], "notes": ""})))
+    said = " ".join(d["chunk"] for n, d in events if n == "text")
+    assert "back_squat" not in str([d for n, d in events if n == "item"])
+    assert "Back squat" not in said
+    if path == "failed":
+        # Every coach failed: the terminal `error` (C.5), with no plan and no trace to show
+        assert events[-1][0] == "error" and not [n for n, _ in events if n == "item"]
+        return
+    assert events[-1][0] == "done"
+    shown = [(d["rule_id"], d["offending_items"]) for d in events[-1][1]["trace"]["decisions"]
+             if d["action"] == "block"]
+    assert ("EX-KNEE-01", ["Back squat"]) in shown
+
+
 def _devanagari_squats():
     return _result(PhysicalReply(kind="answer", summary="आज रात 12 स्क्वाट करें। Keep it gentle.",
                                  items=[], notes=[], source_ids=[], follow_up=None,

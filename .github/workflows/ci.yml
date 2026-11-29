@@ -120,3 +120,62 @@ jobs:
       - run: npm test
       # Catches files the repo needs but doesn't hold (frontend/lib/ was ignored once)
       - run: npm run build
+
+  # The app end to end in a browser (P5.7): the frontend's production build, the backend on
+  # its own database and LLM_MODE=fake. No key of any outside service is given to this job:
+  # the fake backend refuses to start if one is set
+  e2e:
+    runs-on: ubuntu-latest
+    # A hang ends the job here, not after GitHub's 6 hours (R11)
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: holos
+          POSTGRES_PASSWORD: holos
+          POSTGRES_DB: holos_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U holos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Emptied and rebuilt by the run's backend (backend/tests/e2e/server.py)
+      E2E_DATABASE_URL: postgresql+psycopg://holos:holos@localhost:5432/holos_e2e
+      # The backend runs in this job's Python, not a conda env (frontend/playwright.config.js)
+      E2E_PYTHON: python
+      # Cloudflare's always-pass test site keys, built into the app (Part D)
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: 1x00000000000000000000AA
+      NEXT_PUBLIC_TURNSTILE_INTERACTIVE_SITE_KEY: 1x00000000000000000000AA
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install --require-hashes -r requirements.txt
+        working-directory: backend
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run test:e2e
+        working-directory: frontend
+      # What a failed test saw, step by step (Playwright's trace viewer)
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7

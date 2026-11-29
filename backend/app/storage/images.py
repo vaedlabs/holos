@@ -25,6 +25,9 @@ from app.config.settings import get_settings
 # backend/uploads, wherever the app is started from: a path relative to the working directory
 # put photos in a different folder for uvicorn, a test run and the CLI (R10)
 LOCAL_ROOT = Path(__file__).resolve().parents[2] / "uploads"
+# A fake run's own folder: its account ids start again at 1 with each fresh database, so
+# in the dev folder deleting its user 1 would delete the dev user 1's photos (P5.7)
+FAKE_ROOT = LOCAL_ROOT.with_name("uploads-e2e")
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
 
 
@@ -140,7 +143,10 @@ class S3ImageStore:
 @lru_cache(maxsize=1)
 def get_image_store() -> ImageStore:
     """S3-compatible when OBJECT_STORE_URL is set (B.3), else the local folder."""
-    store = get_settings().object_store
+    settings = get_settings()
+    store = settings.object_store
+    if settings.llm_mode == "fake":
+        return LocalImageStore(FAKE_ROOT)  # never a real store: a fake run holds no secret
     if store is None:
         return LocalImageStore()
     import boto3

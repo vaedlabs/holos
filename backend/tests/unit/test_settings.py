@@ -14,8 +14,10 @@ BASE = {
     "DATABASE_URL": "postgresql://u:p@localhost:5432/x", "OPENAI_API_KEY": "sk-test",
     "TAVILY_API_KEY": None, "LOG_LEVEL": None, "OBJECT_STORE_URL": None,
     "OBJECT_STORE_BUCKET": None, "OBJECT_STORE_KEY": None, "OBJECT_STORE_SECRET": None,
-    "OBJECT_STORE_REGION": None, "LOG_FORMAT": None,
+    "OBJECT_STORE_REGION": None, "LOG_FORMAT": None, "LLM_MODE": None, "ENVIRONMENT": None,
 }
+# A fake run's environment: everything but the outside services' keys (P5.7)
+FAKE = {"LLM_MODE": "fake", "OPENAI_API_KEY": None}
 
 
 @pytest.fixture
@@ -103,3 +105,59 @@ def test_the_log_format_is_text_or_json(load):
 def test_web_search_on_says_only_whether_there_is_a_key(load):
     assert load().web_search_on is False
     assert load(TAVILY_API_KEY="tvly-x").web_search_on is True
+
+
+# --- LLM_MODE (C.9, P5.7) ---
+
+
+def test_the_mode_is_real_unless_fake_is_asked_for(load):
+    assert load().llm_mode == "real"
+    assert load(LLM_MODE=" Real ").llm_mode == "real"
+    with pytest.raises(SettingsError, match="LLM_MODE must be real or fake"):
+        load(LLM_MODE="mock")
+
+
+def test_a_fake_run_holds_no_outside_service_key(load):
+    settings = load(**FAKE)
+    assert settings.llm_mode == "fake"
+    assert settings.openai_api_key is None and settings.tavily_api_key is None
+    assert settings.object_store is None
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "TAVILY_API_KEY", "OBJECT_STORE_URL",
+                                  "OBJECT_STORE_KEY", "OBJECT_STORE_SECRET"])
+def test_a_fake_run_with_a_key_set_does_not_start(load, name):
+    """A key in a fake run's environment could still be spent or leaked: refused, and the
+    error names the variable, never its value."""
+    with pytest.raises(SettingsError, match=name) as error:
+        load(**{**FAKE, name: "KEY-VALUE-123"})
+    assert "KEY-VALUE-123" not in str(error.value)
+
+
+@pytest.mark.parametrize("environment", ["production", "prod", "staging"])
+def test_a_fake_run_starts_only_in_development_test_or_e2e(load, environment):
+    with pytest.raises(SettingsError, match="ENVIRONMENT"):
+        load(**FAKE, ENVIRONMENT=environment)
+    for allowed in ("development", "test", "e2e"):
+        assert load(**FAKE, ENVIRONMENT=allowed).llm_mode == "fake"
+
+
+def test_a_fake_run_reads_no_env_file(load, monkeypatch):
+    """.env holds the developer's real keys: a fake run is given its whole environment."""
+    loaded = []
+    monkeypatch.setattr(module, "load_dotenv", lambda: loaded.append(True))
+    load(**FAKE)
+    assert loaded == []
+    load()
+    assert loaded == [True]
+
+
+def test_fake_written_in_the_env_file_still_refuses_its_keys(load, monkeypatch):
+    """LLM_MODE=fake in .env itself: the file is read, so the keys beside it stop the start."""
+    def dotenv():
+        monkeypatch.setenv("LLM_MODE", "fake")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-in-the-file")
+
+    monkeypatch.setattr(module, "load_dotenv", dotenv)
+    with pytest.raises(SettingsError, match="OPENAI_API_KEY"):
+        load(OPENAI_API_KEY=None)

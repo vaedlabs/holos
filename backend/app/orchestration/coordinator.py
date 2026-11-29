@@ -202,13 +202,13 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
         await _writes(job, services, saved, hash_, profile, meters)
         if job.principal.user_id is not None:
             await _save_display(job)
-        decisions = [d for r in results.values() for d in r.decisions]
-        decisions += [*(own.decisions if own else ()), *(summary.decisions if summary else ())]
         sources = [s for r in results.values() for s in r.sources]
-        # Every decision, retries included (C.14 step 6), not only what the person saw
-        job.outcome.decisions = [*(d for r in results.values() for d in r.decided),
-                                 *(own.decisions if own else ()),
-                                 *(summary.decisions if summary else ())]
+        # Every decision, retries included (C.14 step 6), both stored and in the person's
+        # trace: a plan whose squats a retry replaced must still say the gate removed them
+        # (owner, 29 Nov 2026, E083)
+        decisions = [*(d for r in results.values() for d in r.decided),
+                     *(own.decisions if own else ()), *(summary.decisions if summary else ())]
+        job.outcome.decisions = decisions
         said = None
         if job.principal.user_id is None:  # the browser keeps it: signed (Part E #63)
             said = HistoryTurn(role="user", content=job.payload.message, ts=job.said)

@@ -139,8 +139,9 @@ class AgentRun:
     trace: Trace | None = None  # the request's trace; None: a trace of this run alone
     crisis_recent: bool = False  # the crisis check matched in the last 30 minutes (C.16)
     now: str = ""  # the person's local day and time (clock.now_note, Part E #51)
-    # Every gate decision of the run, retries included: the trace stores them all (C.14
-    # step 6). The result's `decisions` are the final reply's, which the person sees
+    # Every gate decision of the run, retries included: the trace, stored and shown, has
+    # them all (C.14 step 6, E083). The result's `decisions` are the final reply's, on its
+    # section_end
     decided: list[schemas.Decision] = field(default_factory=list)
     # The mention reader (Part E #59): the texts' sentences -> what each recommends, or
     # None when it failed; None here: no reading (a profile with nothing to protect)

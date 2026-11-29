@@ -4,36 +4,30 @@ const path = require('node:path')
 
 const { chromium } = require('@playwright/test')
 
-const GUEST = path.join(__dirname, '.auth', 'guest.json')
-
-const API = 'http://localhost:8100'
+const AUTH = path.join(__dirname, '.auth')
+const GUEST = path.join(AUTH, 'guest.json')
+// Written by the backend (backend/tests/e2e/server.py) before this runs: Playwright starts the
+// web servers first
+const INVITES = path.join(AUTH, 'invites.json')
 
 /**
  * One guest session for every test that needs one, started the way a person starts it (the
- * landing page, Turnstile's test keys), and kept for the next run while the backend still takes
- * it (240 minutes): the backend allows 10 new sessions an hour per IP (C.12), which a run per
- * change would use up.
+ * landing page, Turnstile's test keys). The backend's database is new on every run, so the
+ * session is too: the backend allows 10 new sessions an hour per IP (C.12), and each test
+ * starting its own would use them up.
  */
 module.exports = async function globalSetup(config) {
   const { baseURL } = config.projects[0].use
   const browser = await chromium.launch()
-  if (fs.existsSync(GUEST)) {
-    const kept = await browser.newContext({ storageState: GUEST })
-    const session = await kept.request.get(`${API}/session/csrf`)
-    const mode = session.ok() ? (await session.json()).mode : null
-    await kept.close()
-    if (mode === 'guest') {
-      await browser.close()
-      return
-    }
-  }
   const page = await browser.newPage({ baseURL })
   await page.goto('/')
   await page.getByRole('button', { name: 'Try Holos as a guest' }).click()
   await page.waitForURL('**/dashboard', { timeout: 60_000 })
-  fs.mkdirSync(path.dirname(GUEST), { recursive: true })
+  fs.mkdirSync(AUTH, { recursive: true })
   await page.context().storageState({ path: GUEST })
   await browser.close()
 }
 
+/** This run's single-use invite tokens, by use: `account` and `saver`. */
+module.exports.invites = () => JSON.parse(fs.readFileSync(INVITES, 'utf8'))
 module.exports.GUEST = GUEST

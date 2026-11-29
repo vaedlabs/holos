@@ -52,6 +52,9 @@ class FakeProvider:
     streams: bool = False  # True: the ResilientProvider applies its silence rules
     request_id: str | None = None  # reported to `opened` when a call starts
     calls: list[FakeCall] = field(default_factory=list)
+    # Answers every call instead of the script, for a server that runs for hours
+    # (LLM_MODE=fake); its calls aren't kept, which would grow without end
+    respond: Callable[[FakeCall], "Step"] | None = None
 
     async def generate(
         self,
@@ -65,14 +68,18 @@ class FakeProvider:
         opened: Opened | None = None,
     ) -> LLMResult:
         call = FakeCall(list(messages), options, system, tools, schema)
-        self.calls.append(call)
+        if self.respond is None:
+            self.calls.append(call)
         if opened is not None and self.request_id is not None:
             opened(self.request_id)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
-        if not self.script:
+        if self.respond is not None:
+            step = self.respond(call)
+        elif not self.script:
             raise AssertionError(f"FakeProvider {self.name!r} has no scripted step left")
-        step = self.script.pop(0)
+        else:
+            step = self.script.pop(0)
         if isinstance(step, Slow):
             await asyncio.sleep(step.seconds)
             step = step.step

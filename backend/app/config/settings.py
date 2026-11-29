@@ -17,6 +17,12 @@ from dotenv import load_dotenv
 
 TrustedProxy = Literal["cloudflare", "host", "none"]
 LogFormat = Literal["text", "json"]
+LlmMode = Literal["real", "fake"]
+# What reaches an outside service: a fake run must hold none of it (P5.7)
+SERVICE_KEYS = ("OPENAI_API_KEY", "TAVILY_API_KEY", "OBJECT_STORE_URL", "OBJECT_STORE_KEY",
+                "OBJECT_STORE_SECRET")
+# The only environments a fake run may start in: a typo for production is refused too
+FAKE_ENVIRONMENTS = ("development", "test", "e2e")
 LOG_LEVELS = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
 OBJECT_STORE_PARTS = ("OBJECT_STORE_BUCKET", "OBJECT_STORE_KEY", "OBJECT_STORE_SECRET")
 MIN_SECRET_BYTES = 32
@@ -54,13 +60,15 @@ class Settings:
     turnstile_interactive_secret: str = _hidden()
     environment: str
     database_url: str = _hidden()  # carries the database password
-    openai_api_key: str = _hidden()
+    # None only with llm_mode "fake", which never holds a provider key
+    openai_api_key: str | None = field(default=None, repr=False)
     tavily_billing_day: int = 1  # day of the month Tavily's credits reset (C.12 month)
     # Unset: web search is off, coaches answer without it
     tavily_api_key: str | None = field(default=None, repr=False)
     object_store: ObjectStore | None = None
     log_level: str = "INFO"
     log_format: LogFormat = "text"  # json for a host that collects logs (R14)
+    llm_mode: LlmMode = "real"  # fake: scripted models and search, no network (C.9, P5.7)
 
     @property
     def web_search_on(self) -> bool:
@@ -126,8 +134,33 @@ def _log_format() -> LogFormat:
     return value  # type: ignore[return-value]
 
 
+def _fake_mode() -> bool:
+    """LLM_MODE=fake (the browser tests): no outside service can be reached and none of
+    their keys is held, because a run that only looks fake could still spend or leak one.
+    The environment must not hold them at all; in a fake run this is the only code that
+    looks for them, and only to refuse to start."""
+    value = os.getenv("LLM_MODE", "real").strip().lower()
+    if value not in ("real", "fake"):
+        raise SettingsError("LLM_MODE must be real or fake")
+    if value == "real":
+        return False
+    environment = os.getenv("ENVIRONMENT", "development").strip()
+    if environment not in FAKE_ENVIRONMENTS:
+        allowed = ", ".join(FAKE_ENVIRONMENTS)
+        raise SettingsError(f"LLM_MODE=fake runs only with ENVIRONMENT {allowed}")
+    held = [name for name in SERVICE_KEYS if os.getenv(name, "").strip()]
+    if held:
+        raise SettingsError(f"LLM_MODE=fake must run without {', '.join(held)}: unset them")
+    return True
+
+
 def load_settings() -> Settings:
-    load_dotenv()
+    # A fake run is given its whole environment and never reads .env, which holds the
+    # developer's real model and search keys (P5.7). LLM_MODE=fake written in .env itself
+    # still loads it, and then the keys beside it stop the start.
+    if os.getenv("LLM_MODE", "").strip().lower() != "fake":
+        load_dotenv()
+    fake = _fake_mode()
     proxy = os.getenv("TRUSTED_PROXY", "none").strip()
     if proxy not in ("cloudflare", "host", "none"):
         raise SettingsError("TRUSTED_PROXY must be cloudflare, host or none")
@@ -150,12 +183,13 @@ def load_settings() -> Settings:
         turnstile_interactive_secret=_required("TURNSTILE_INTERACTIVE_SECRET_KEY"),
         environment=os.getenv("ENVIRONMENT", "development"),
         database_url=_required("DATABASE_URL"),
-        openai_api_key=_required("OPENAI_API_KEY"),
+        openai_api_key=None if fake else _required("OPENAI_API_KEY"),
         tavily_billing_day=int(billing_day),
-        tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip() or None,
-        object_store=_object_store(),
+        tavily_api_key=None if fake else os.getenv("TAVILY_API_KEY", "").strip() or None,
+        object_store=None if fake else _object_store(),
         log_level=_log_level(),
         log_format=_log_format(),
+        llm_mode="fake" if fake else "real",
     )
 
 
