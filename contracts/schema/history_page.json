@@ -794,6 +794,11 @@
           "default": null,
           "title": "Photo"
         },
+        "photo_deleted": {
+          "default": false,
+          "title": "Photo Deleted",
+          "type": "boolean"
+        },
         "role": {
           "enum": [
             "user",

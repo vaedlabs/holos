@@ -76,6 +76,24 @@ def alembic(action: str, revision: str) -> None:
     getattr(command, action)(cfg, revision)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_dev_database():
+    """A route a test leaves on the app's own database connection uses the test database, never
+    the dev one: a CRUD route called through a helper that redirects only the async pool once
+    read the dev database (found in R16, 29 Nov 2026)."""
+    from app.data import engine as module
+
+    _guard(TEST_URL)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "database_url", lambda: psycopg_url(TEST_URL))
+        for cached in (module.get_sync_engine, module.get_async_engine,
+                       module.get_sync_sessionmaker):
+            cached.cache_clear()
+        yield
+    for cached in (module.get_sync_engine, module.get_async_engine, module.get_sync_sessionmaker):
+        cached.cache_clear()
+
+
 @pytest.fixture(scope="session")
 def engine():
     _guard(TEST_URL)

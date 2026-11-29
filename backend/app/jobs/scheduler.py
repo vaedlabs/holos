@@ -44,6 +44,7 @@ from app.observability import terms
 from app.observability.request_id import REQUEST_ID
 from app.storage.deletion import retry_deletions
 from app.storage.images import ImageStore
+from app.storage.retention import expire_photos
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +103,8 @@ class Jobs:
         tasks |= {name: (lambda sql=sql: self._delete(sql)) for name, sql in _DELETES.items()}
         return tasks | {"streams": self._streams, "activity_alert": self._new_activities,
                         "unresolved_terms": self._terms,
+                        # Before the retry, so photos it queues are deleted in the same run
+                        "photo_retention": lambda: expire_photos(self.engine),
                         "image_deletions": lambda: retry_deletions(self.engine, self.images),
                         "failure_alert": self._failure_rate}
 

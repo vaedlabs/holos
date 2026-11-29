@@ -101,3 +101,8 @@ FLOOD_WINDOW = timedelta(minutes=1)
 # Readiness (owner, 28 Nov 2026, Part E #81): GET /ready's wait for the database's answer to
 # SELECT 1 (milliseconds when healthy); past it, "db_not_responding"
 READY_TIMEOUT_S = 1.0
+
+# Meal photos (owner, 28–29 Nov 2026, Part E #81): deleted this long after they were sent, the
+# message keeping its text; at most this many a run of the 2-minute job (the deletion retry's size)
+PHOTO_RETENTION_DAYS = 90
+PHOTO_RETENTION_BATCH = 100

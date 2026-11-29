@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import Link from 'next/link'
-import { CircleAlert, List, MessageCircle, RotateCcw } from 'lucide-react'
+import { CircleAlert, ImageOff, List, MessageCircle, RotateCcw } from 'lucide-react'
 
 import AppHeader from '@/components/AppHeader'
 import AuthImage from '@/components/AuthImage'
@@ -294,6 +294,12 @@ function Chat({ guest }) {
             {e.photo && (
               <AuthImage imagePath={e.photo} alt="Your photo" className="max-h-60 w-auto rounded-lg" />
             )}
+            {/* The photo was deleted 90 days after it was sent (R16; owner: a quiet note, not nothing) */}
+            {e.photoDeleted && (
+              <p className="m-0 flex items-center gap-1.5 text-xs text-muted-foreground">
+                <ImageOff aria-hidden="true" className="size-3.5" /> Photo deleted after 90 days
+              </p>
+            )}
             {/* eslint-disable-next-line @next/next/no-img-element -- a blob: URL of the photo just picked */}
             {e.preview && <img src={e.preview} alt="Your photo" className="max-h-60 w-auto rounded-lg" />}
             <p className="m-0 whitespace-pre-wrap">{e.text}</p>
@@ -339,6 +345,6 @@ function guestEntries(store) {
  */
 function fromHistory(m) {
   return m.role === 'user'
-    ? { key: `h${m.id}`, role: 'user', text: m.text, photo: m.photo }
+    ? { key: `h${m.id}`, role: 'user', text: m.text, photo: m.photo, photoDeleted: m.photo_deleted ?? false }
     : { key: `h${m.id}`, role: 'assistant', text: m.text, events: m.display, saved: true }
 }

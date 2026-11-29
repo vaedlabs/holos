@@ -922,6 +922,8 @@ class HistoryMessage(_Model):
     agents: list[AgentName] | None = None  # who answered; null for Holos's own reply
     display: list[ShownEvent] | None = Field(default=None, max_length=DISPLAY_EVENTS)
     photo: str | None = None  # /conversation/images/{name}
+    # Its photo was deleted after 90 days (R16, Part E #81): the chat says so where it was
+    photo_deleted: bool = False
     at: datetime
 
 

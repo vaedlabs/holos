@@ -30,6 +30,7 @@ export type Entry = {
   text?: string | null
   photo?: string | null
   preview?: string | null
+  photoDeleted?: boolean
   events?: Array<ChatEvent | ShownEvent> | null
   traceId?: string | null
   live?: boolean

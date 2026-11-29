@@ -394,6 +394,7 @@ export interface HistoryMessage {
     | null
   id: number
   photo?: string | null
+  photo_deleted?: boolean
   role: 'user' | 'assistant'
   text: string
 }

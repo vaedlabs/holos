@@ -45,5 +45,7 @@ class ConversationMessage(Base):
                                                         server_default=func.now())
     # Idempotency key from the chat request (Plan C.5)
     client_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # When the retention task deleted this message's photo (R16): the history says so
+    photo_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped["User"] = relationship(back_populates="conversation_messages")
