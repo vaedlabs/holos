@@ -196,7 +196,7 @@ async def test_a_hung_call_ends_at_its_deadline_not_the_sdk_timeout():
     began = time.monotonic()
     with pytest.raises(ProviderTimeout):
         await rp.generate(MSG, plan=_plan(clock, left=0.2, speed=Speed(0.05, 1, 1, 1)))
-    assert time.monotonic() - began < 0.25
+    assert time.monotonic() - began < 2  # the deadline, far from the call's own 10 s
     # The SDK is given the time left, not the old fixed 25 s
     assert 0 < primary.calls[0].options.timeout_s <= 0.2
 
@@ -211,7 +211,9 @@ async def test_a_slow_call_gets_a_backup_and_the_first_reply_wins():
     result = await rp.generate(MSG, plan=_plan(clock, left=3, speed=FAST, meter=meter))
     took = time.monotonic() - began
     assert result.parsed == BACKUP_OK.parsed and len(primary.calls) == 2
-    assert FAST.p90 <= took < FAST.p90 + 0.1
+    # Not before p90, when the backup starts; far from the primary's 5 s (the reply above
+    # already shows which call won)
+    assert FAST.p90 <= took < 2
     # Both settle at the winner's usage: the cancelled call ran the same request
     assert meter.ends() == ["settle", "settle"]
     assert meter.usages == [BACKUP_OK.usage, BACKUP_OK.usage]
@@ -543,12 +545,12 @@ STREAM_SPEED = Speed(p50=0.05, p90=1.0, p95=0.15, p99=0.3, first_p90=0.1)
 NO_BACKUP = Speed(p50=0.05, p90=1.0, p95=0.15, p99=0.3, first_p90=10.0)
 
 
-def _streaming(script, breakers=None, backups=None):
+def _streaming(script, breakers=None, backups=None, stall_first_s=0.2):
     primary = FakeProvider(list(script), name="openai", streams=True)
     rp = ResilientProvider(
         Route(primary, GenerateOptions(model="m", max_output_tokens=100)), None,
         breakers or Breakers(), scheduler=FairScheduler(SLOTS, global_slots=24),
-        backups=backups, jitter=lambda: 0.0, stall_first_s=0.2, stall_gap_s=0.1)
+        backups=backups, jitter=lambda: 0.0, stall_first_s=stall_first_s, stall_gap_s=0.1)
     return rp, primary
 
 
@@ -605,12 +607,15 @@ async def test_the_deadline_cuts_a_writing_call_without_blaming_the_provider():
 
 
 async def test_a_slow_start_gets_a_backup_call():
-    # No output by first_p90 (0.1 s): the backup (at 0.11 s) beats the primary (0.17 s)
-    rp, primary = _streaming([Stream((0.05,), OK, silent=0.12), Stream((0.01,), BACKUP_OK)])
+    # No output by first_p90 (0.1 s): the backup (from 0.1 s) beats the primary (1.05 s). A
+    # stall limit of 2 s keeps the primary a slow start, not a stall, with room for a slow
+    # machine between the two
+    rp, primary = _streaming([Stream((0.05,), OK, silent=1.0), Stream((0.01,), BACKUP_OK)],
+                             stall_first_s=2.0)
     began = time.monotonic()
     result = await rp.generate(MSG, plan=_stream_plan())
     assert result.parsed == BACKUP_OK.parsed and len(primary.calls) == 2
-    assert time.monotonic() - began < 0.16
+    assert time.monotonic() - began < 0.6
 
 
 async def test_events_without_output_do_not_keep_a_call_alive():

@@ -11,7 +11,8 @@ import pytest
 from app.orchestration.sessions import Turnstile
 from app.routers.errors import ApiError
 
-pytestmark = pytest.mark.paid
+# Real API calls: longer than the 60 s limit on every other test
+pytestmark = [pytest.mark.paid, pytest.mark.timeout(300)]
 
 TOKEN = "XXXX.DUMMY.TOKEN.XXXX"
 

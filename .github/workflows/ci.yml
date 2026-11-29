@@ -17,6 +17,8 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # A hang ends the job here, not after GitHub's 6 hours (R11)
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -93,6 +95,8 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    # A hang ends the job here, not after GitHub's 6 hours (R11)
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: frontend

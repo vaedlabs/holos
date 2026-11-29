@@ -29,7 +29,8 @@ from app.providers import (
 from app.providers.openai import OpenAIProvider
 from tests.scenarios.scenarios import HERE, conversations
 
-pytestmark = pytest.mark.paid
+# Real API calls: longer than the 60 s limit on every other test
+pytestmark = [pytest.mark.paid, pytest.mark.timeout(300)]
 
 load_dotenv(".env")
 

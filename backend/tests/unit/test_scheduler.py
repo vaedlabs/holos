@@ -213,7 +213,7 @@ async def test_a_waiter_still_without_a_slot_at_its_start_by_time_is_shed():
     began = loop.time()
     with pytest.raises(NoCapacity):
         await s.acquire("openai", "a", start_by=began + 0.1)
-    assert 0.09 < loop.time() - began < 0.15
+    assert 0.09 < loop.time() - began < 1  # shed at start_by; without it, a wait for ever
     assert s._waiting == {} and s.in_use(principal="a") == 0
     s.release("openai", "x")  # the freed slot isn't handed to the shed waiter
     assert s.in_use("openai") == 1

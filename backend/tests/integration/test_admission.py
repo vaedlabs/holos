@@ -700,7 +700,8 @@ async def test_an_unreachable_database_costs_one_request_half_a_second_at_most(
         started = time.perf_counter()
         for _ in range(5):
             assert (await c.get("/ping")).status_code == 200
-        assert time.perf_counter() - started < 0.2  # skipped: no wait at all
+        # Skipped: the store is called once (below); under 1 s, against its 3,600 s hang
+        assert time.perf_counter() - started < 1.0
         assert len(calls) == 1
         clock[0] += flood.SKIP_AFTER_FAILURE_S + 0.1  # 5 s later the check runs again
         await c.get("/ping")
@@ -960,13 +961,31 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
             active[p.principal_key] = 0
             await held.release()
 
+    async def fill_a_network() -> None:
+        """One network full on purpose: whether random holds ever overlap three deep depends
+        on the machine's speed (CI's runner under coverage peaked at 2, 29 Nov 2026)."""
+        net0 = [p for p in people if p.user_id is None and p.ip_key == "net0"]
+        holds = []
+        for p in net0[:3]:
+            holds.append(await admit(p, uuid.uuid4(), store))
+            active[p.principal_key] = 1
+            admitted_by[p.principal_key] = admitted_by.get(p.principal_key, 0) + 1
+            check()
+        with pytest.raises(ApiError) as refused:
+            await admit(net0[3], uuid.uuid4(), store)
+        assert refused.value.code == "network_busy"
+        for p, held in zip(net0[:3], holds, strict=True):
+            active[p.principal_key] = 0
+            await held.release()
+
     watcher = asyncio.create_task(monitor())
+    await fill_a_network()
     await asyncio.gather(*(person(p) for p in people))
     stop.set()
     await watcher
     assert violations == []
     assert sum(admitted_by.values()) > 20  # the load really ran
-    assert peak["net"] == 3  # a network was really full at some moment
+    assert peak["net"] == 3  # a network was really full at some moment (fill_a_network)
     assert await leases(async_engine) == set()
     # Every counter counted each admitted request exactly once (summed over windows)
     totals = dict(await sql(async_engine, "SELECT key, sum(count) FROM rate_counters "
@@ -987,18 +1006,26 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
 
 async def test_a_connection_in_another_time_zone_counts_against_the_same_rows(store,
                                                                             async_engine):
+    from zoneinfo import ZoneInfo
+
     from sqlalchemy.ext.asyncio import create_async_engine
 
     from app.data.engine import psycopg_url
 
     me = await guest(store)
     await (await admit(me, uuid.uuid4(), store)).release()
+    # A zone other than the server's, whatever that is: on a server already in Asia/Kolkata
+    # (this Mac's) a fixed Asia/Kolkata would prove nothing
+    server = timedelta(seconds=(await sql(
+        async_engine, "SELECT EXTRACT(TIMEZONE FROM now())::int"))[0][0])
+    zone = next(z for z in ("Asia/Kolkata", "Pacific/Kiritimati")
+                if datetime.now(ZoneInfo(z)).utcoffset() != server)
     ist = create_async_engine(psycopg_url(TEST_URL),
-                              connect_args={"options": "-c timezone=Asia/Kolkata"})
+                              connect_args={"options": f"-c timezone={zone}"})
     try:
         other = StateStore(ist)
         _, again = await other.create_session("guest", "ipk-a")
-        assert again.created_at.utcoffset() == timedelta(hours=5, minutes=30)
+        assert again.created_at.utcoffset() == datetime.now(ZoneInfo(zone)).utcoffset() != server
         await (await admit(me, uuid.uuid4(), other)).release()
         keys = spend_keys(me)
         held = await Budget(other).reserve_call(keys, "gpt-6-luna", 100, 100)

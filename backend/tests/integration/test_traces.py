@@ -3,7 +3,6 @@ trace per request with its decisions; an honest success flag; a crisis trace hol
 message text; the writer never delays `done`."""
 
 import asyncio
-import time
 
 import pytest_asyncio
 
@@ -144,19 +143,21 @@ async def test_a_crisis_trace_has_no_message_text(store, async_engine):
 
 async def test_the_writer_doesnt_delay_done(store, async_engine, monkeypatch):
     real = background.write
+    release = asyncio.Event()
 
-    async def slow(engine, outcome):
-        await asyncio.sleep(1)
+    async def held(engine, outcome):
+        await release.wait()  # the write can't finish until the test lets it
         await real(engine, outcome)
 
-    monkeypatch.setattr(background, "write", slow)
+    monkeypatch.setattr(background, "write", held)
     models = Models(router=[_route("mental")], mental=[_mental()])
-    began = time.monotonic()
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload("stress")))
     await _settled()
-    assert events[-1][0] == "done" and time.monotonic() - began < 0.9
-    assert await sql(async_engine, "SELECT count(*) FROM traces") == [(0,)]  # not yet
+    # "done" came, and the request finished, while the write was still held back
+    assert events[-1][0] == "done"
+    assert await sql(async_engine, "SELECT count(*) FROM traces") == [(0,)]
+    release.set()
     await background.settled()
     assert await sql(async_engine, "SELECT count(*) FROM traces") == [(1,)]
 

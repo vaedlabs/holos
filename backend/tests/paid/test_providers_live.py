@@ -15,7 +15,8 @@ from app.config.limits import REASONING_ALLOWANCE_LOW
 from app.providers import GenerateOptions, Turn
 from app.providers.openai import OpenAIProvider
 
-pytestmark = pytest.mark.paid
+# Real API calls: longer than the 60 s limit on every other test
+pytestmark = [pytest.mark.paid, pytest.mark.timeout(300)]
 
 load_dotenv(".env")
 

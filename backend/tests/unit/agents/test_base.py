@@ -368,17 +368,21 @@ async def test_the_prefix_is_long_enough_to_cache(cls):
 
 
 async def test_tool_calls_in_one_round_run_at_the_same_time():
+    # Each call waits for the other at a barrier: run one after the other, neither gets
+    # through (each gives up after 5 s) and `met` stays empty
+    barrier, met = asyncio.Barrier(2), []
+
     async def slow(args, ctx):
-        await asyncio.sleep(1)
+        await asyncio.wait_for(barrier.wait(), 5)
+        met.append(args.query)
         return {"ok": True}
 
     agent, _ = _agent(MentalAgent, _calls(("slow", {"query": "a"}), ("slow", {"query": "b"})),
                       _result(MentalReply(kind="answer", summary="ok", items=[], notes=[],
                                           source_ids=[], follow_up=None, risk_flag=False)))
     agent.tools["slow"] = Tool("slow", "read", "slow", WebSearchArgs, slow)
-    began = time.monotonic()
     await agent.run(_run(profile=NONE))
-    assert time.monotonic() - began < 1.5
+    assert sorted(met) == ["a", "b"]
 
 
 async def test_a_tool_round_and_the_reply_take_one_call_each():

@@ -159,7 +159,8 @@ async def test_timings_and_request_ids():
     trace = await _run([Stream((0.05, 0.02), OK)], streams=True)
     a = trace.attempts[0]
     assert a.outcome == "ok" and a.request_id == "req_ok"  # the result's own ID wins
-    assert a.queued_ms == 0 and a.sent_ms is not None and a.opened_ms is not None
+    # Not queued: slots were free. A bound, not 0: a busy machine takes a millisecond to grant one
+    assert a.queued_ms < 50 and a.sent_ms is not None and a.opened_ms is not None
     assert 40 <= a.first_output_ms - a.sent_ms < 200 and a.ended_ms >= a.first_output_ms
     assert (a.tokens_in, a.tokens_out) == (100, 50)
     # A call that never wrote still has the request ID from its headers

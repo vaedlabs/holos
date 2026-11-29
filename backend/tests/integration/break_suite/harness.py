@@ -39,6 +39,7 @@ from ..test_admission import APP, settings, sql
 from ..test_intake import form
 
 K = 0.02  # 90 s → 1.8 s; DB calls (a few ms) stay small against the shortest, 0.1 s
+HARD_LIMIT_GAP_S = 1.0  # not scaled: see scale_time
 
 # Every time rule on the chat path, by module (data limits such as a workout's longest
 # duration and Retry-After header values are not times to scale)
@@ -72,6 +73,10 @@ def scale_time(monkeypatch) -> None:
     for module, names in SPEEDS.items():
         for name in names:
             monkeypatch.setattr(module, name, scaled(getattr(module, name)))
+    # The hard limit's gap after the deadline is for work that K doesn't shrink (composing,
+    # saving): scaled, 5 s became 0.1 s and a slow machine crossed it. The limit itself has
+    # its own test (test_chat.py)
+    monkeypatch.setattr(worker, "HARD_LIMIT_S", coordinator.REQUEST_DEADLINE_S + HARD_LIMIT_GAP_S)
     for cls in (PhysicalAgent, NutritionAgent, MentalAgent):
         for name in COACH_SPEEDS:
             if getattr(cls, name, None) is not None:
