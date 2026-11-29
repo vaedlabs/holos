@@ -20,7 +20,6 @@ load_dotenv()
 
 BACKEND = Path(__file__).resolve().parents[2]
 TEST_URL = os.getenv("TEST_DATABASE_URL")
-OLD_HEAD = "cd5e821b7af6"  # head before Plan P1.3
 
 
 HERE = Path(__file__).parent

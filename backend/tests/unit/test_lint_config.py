@@ -1,5 +1,5 @@
-"""Every file ruff leaves out must still exist: a deleted or moved file comes off the list
-(Plan Part E #3), or the list hides what it no longer names."""
+"""Ruff checks every file: R13 squashed the last old code, the pre-rebuild migrations, so
+nothing is left out; and only Settings reads the environment."""
 
 import tomllib
 from pathlib import Path
@@ -9,12 +9,6 @@ import pytest
 pytestmark = pytest.mark.unit
 
 BACKEND = Path(__file__).resolve().parents[2]
-
-
-def test_every_file_ruff_leaves_out_exists():
-    excluded = tomllib.loads((BACKEND / "ruff.toml").read_text())["extend-exclude"]
-    assert excluded  # the list is read, not silently empty
-    assert [path for path in excluded if not (BACKEND / path).exists()] == []
 
 
 def test_only_settings_reads_the_environment():
@@ -38,8 +32,9 @@ def test_the_old_service_and_schema_folders_stay_gone():
     assert not (BACKEND / "app" / "schemas").exists()
 
 
-def test_ruff_leaves_out_no_app_code():
-    """R10 took every app/ file off the list as it was rewritten; only the old migrations stay,
-    until R13 squashes them."""
-    excluded = tomllib.loads((BACKEND / "ruff.toml").read_text())["extend-exclude"]
-    assert [path for path in excluded if path.startswith("app/")] == []
+def test_ruff_leaves_out_nothing():
+    """R10 took the app's old files off the list as it rewrote them and R13 squashed the old
+    migrations: a file left out again would hide whatever it gets wrong."""
+    config = tomllib.loads((BACKEND / "ruff.toml").read_text())
+    assert config["line-length"] == 100  # the file is read
+    assert "exclude" not in config and "extend-exclude" not in config

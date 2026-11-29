@@ -1,4 +1,8 @@
-"""Migration chain, schema and constraints on a real Postgres (Plan P1.3)."""
+"""The migrations, the schema and its constraints on a real Postgres (Plan P1.3).
+
+R13 squashed the 22 revisions into one baseline before any deployed database existed; the
+tests of their old data migrations went with them (the baseline's file says how they were
+checked equal)."""
 
 import uuid
 from datetime import UTC, date, datetime
@@ -8,20 +12,16 @@ import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 import app.models  # noqa: F401  (registers every table)
 from app.database import Base
 
-from .conftest import OLD_HEAD, alembic, reset_schema
+from .conftest import BACKEND, alembic, reset_schema
 
-NEW_TABLES = {
-    "sessions", "inflight_leases", "principal_flags", "rate_counters", "spend",
-    "pending_writes", "chat_requests", "stream_events", "invites", "traces",
-    "gate_decisions", "rule_hit_counts", "deletion_queue", "account_imports",
-    "unresolved_terms",
-}
+BASELINE = "9e2856383f89"
 
 
 @pytest.fixture
@@ -42,203 +42,53 @@ def _version(engine) -> str:
         return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
 
 
-def _seed_old_schema(engine) -> None:
-    """Rows in the tables that existed before P1.3."""
-    with engine.begin() as conn:
-        conn.execute(text(
-            "INSERT INTO users (id, email, username, password_hash, is_active) VALUES "
-            "(1, 'a@example.com', 'alice', 'h', true), (2, 'b@example.com', 'bob', 'h', true)"
-        ))
-        conn.execute(text(
-            "INSERT INTO medical_history (user_id, conditions) VALUES (1, 'torn ACL')"
-        ))
-        conn.execute(text(
-            "INSERT INTO user_preferences (user_id, goals, age) VALUES (1, 'run', 30)"
-        ))
-        conn.execute(text("INSERT INTO workout_logs (user_id, exercise_type) VALUES (1, 'walk')"))
-        conn.execute(text("INSERT INTO nutrition_logs (user_id, meal_type) VALUES (1, 'lunch')"))
-        conn.execute(text(
-            "INSERT INTO mental_fitness_logs (user_id, activity_type) VALUES (2, 'x')"
-        ))
-        conn.execute(text(
-            "INSERT INTO conversation_messages (user_id, role, content, agent_type) "
-            "VALUES (1, 'user', 'hello', 'physical-fitness')"
-        ))
-        conn.execute(text(
-            "INSERT INTO agent_execution_logs (trace_id, agent_type, user_id) VALUES ('t1', 'x', 2)"
-        ))
-
-
-def _counts(engine) -> dict[str, int]:
-    # agent_execution_logs isn't kept: 293a4b5c6d74 drops it, its downgrade recreates it empty
-    tables = ("users", "medical_history", "user_preferences", "workout_logs", "nutrition_logs",
-              "mental_fitness_logs", "conversation_messages")
-    with engine.connect() as conn:
-        return {t: conn.execute(text(f"SELECT count(*) FROM {t}")).scalar() for t in tables}
-
-
-def test_up_down_up_on_empty_database(fresh):
+def test_an_empty_database_builds_to_the_models(fresh):
     alembic("upgrade", "head")
     assert _tables(fresh) == set(Base.metadata.tables)
-    alembic("downgrade", OLD_HEAD)
-    assert _version(fresh) == OLD_HEAD
-    assert not (_tables(fresh) & NEW_TABLES)
+    assert _version(fresh) == BASELINE
+
+
+def test_the_baseline_is_the_only_revision_without_a_parent():
+    """A second revision without a parent would be a second history: Alembic would see two
+    heads and `upgrade head` would stop."""
+    script = ScriptDirectory(str(BACKEND / "alembic"))
+    roots = [r.revision for r in script.walk_revisions() if r.down_revision is None]
+    assert roots == [BASELINE]
+    assert len(script.get_heads()) == 1
+
+
+def test_the_baseline_refuses_to_be_downgraded(fresh):
+    """Undoing the baseline would drop every table (owner, Part E #81 (8)): it refuses, and
+    the database is left as it was."""
     alembic("upgrade", "head")
+    with fresh.begin() as conn:
+        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
+                          "VALUES (1, 'a@x.io', 'a', 'h')"))
+    with pytest.raises(RuntimeError, match="can't be downgraded"):
+        alembic("downgrade", "base")
     assert _tables(fresh) == set(Base.metadata.tables)
-
-
-def test_up_down_up_keeps_existing_data(fresh):
-    alembic("upgrade", OLD_HEAD)
-    _seed_old_schema(fresh)
-    before = _counts(fresh)
-    alembic("upgrade", "head")
-    assert _counts(fresh) == before
-    alembic("downgrade", OLD_HEAD)
-    assert _counts(fresh) == before
-    alembic("upgrade", "head")
-    assert _counts(fresh) == before
+    assert _version(fresh) == BASELINE
     with fresh.connect() as conn:
-        assert conn.execute(text("SELECT conditions FROM medical_history")).scalar() == "torn ACL"
-
-
-def test_accounts_without_a_status_become_active(fresh):
-    """Before 0718293a4b52 a row inserted without is_active had NULL, which locked the
-    account out of the profile routes."""
-    alembic("upgrade", "f60718293a41")
-    with fresh.begin() as conn:
-        conn.execute(text("INSERT INTO users (id, email, username, password_hash, is_active) "
-                          "VALUES (1, 'a@x.io', 'a', 'h', NULL), (2, 'b@x.io', 'b', 'h', false)"))
-    alembic("upgrade", "head")
-    with fresh.connect() as conn:
-        assert conn.execute(text("SELECT id, is_active FROM users ORDER BY id")).all() == [
-            (1, True), (2, False)]
-
-def test_held_entries_lose_their_time_limit(fresh):
-    """18293a4b5c63 (Part E #50): a waiting entry has no expiry; one already past the old
-    15 minutes couldn't be confirmed, so it goes; a decided one keeps its day."""
-    alembic("upgrade", "0718293a4b52")
-    with fresh.begin() as conn:
-        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
-                          "VALUES (1, 'a@x.io', 'a', 'h')"))
-        for name, status, ends in (("live", "pending", "10 minutes"),
-                                   ("late", "pending", "-1 minute"),
-                                   ("done", "committed", "20 hours")):
-            conn.execute(text(
-                "INSERT INTO pending_writes (id, user_id, kind, payload, profile_hash, "
-                "trace_id, status, expires_at) VALUES (gen_random_uuid(), 1, 'meal', '{}', "
-                ":n, 't', :s, now() + CAST(:e AS interval))"), {"n": name, "s": status, "e": ends})
-    alembic("upgrade", "head")
-    with fresh.connect() as conn:
-        assert conn.execute(text("SELECT profile_hash, expires_at IS NULL FROM pending_writes "
-                                 "ORDER BY profile_hash")).all() == [("done", False),
-                                                                     ("live", True)]
-
-
-def _shape(engine, table: str) -> tuple:
-    insp = inspect(engine)
-    columns = [(c["name"], str(c["type"]), c["nullable"], c.get("default"))
-               for c in insp.get_columns(table)]
-    indexes = sorted((i["name"], tuple(i["column_names"]), i["unique"])
-                     for i in insp.get_indexes(table))
-    keys = [(k["constrained_columns"], k["referred_table"], k["options"].get("ondelete"))
-            for k in insp.get_foreign_keys(table)]
-    return columns, indexes, keys
-
-
-def test_the_old_agent_log_is_dropped_and_comes_back_as_it_was(fresh):
-    """293a4b5c6d74 (P4.12): the old agents' log goes with them; its rows held people's
-    messages. The downgrade recreates the table as it was, empty."""
-    alembic("upgrade", "18293a4b5c63")
-    before = _shape(fresh, "agent_execution_logs")
-    with fresh.begin() as conn:
-        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
-                          "VALUES (1, 'a@x.io', 'a', 'h')"))
-        conn.execute(text("INSERT INTO agent_execution_logs (trace_id, agent_type, user_id, "
-                          "query) VALUES ('t1', 'physical', 1, 'my knee hurts')"))
-    alembic("upgrade", "head")
-    assert "agent_execution_logs" not in _tables(fresh)
-    alembic("downgrade", "18293a4b5c63")
-    assert _shape(fresh, "agent_execution_logs") == before
-    with fresh.begin() as conn:
-        assert conn.execute(text("SELECT count(*) FROM agent_execution_logs")).scalar() == 0
-        conn.execute(text("INSERT INTO agent_execution_logs (trace_id, agent_type, user_id) "
-                          "VALUES ('t2', 'physical', 1)"))
-        conn.execute(text("DELETE FROM users WHERE id = 1"))  # still cascades
-        assert conn.execute(text("SELECT count(*) FROM agent_execution_logs")).scalar() == 0
-
-
-# Every agent_type the old app and P4.7 saved, and what each answer's coaches become
-AGENT_TYPES = [("user", "user", None), ("assistant", "holos", None),
-               ("assistant", "coordinator", None), ("assistant", "physical", ["physical"]),
-               ("assistant", "physical-fitness", ["physical"]),
-               ("assistant", "mental-fitness", ["mental"]),
-               ("assistant", "nutrition,mental", ["nutrition", "mental"]),
-               ("assistant", "mental, physical", ["physical", "mental"]),
-               ("assistant", "physical,nutrition,mental", ["physical", "nutrition", "mental"])]
-
-
-def test_who_answered_becomes_a_list_and_comes_back(fresh):
-    """4b5c6d7e8f96 (Part E #61): `agents` replaces the comma list, old names mapped; the
-    downgrade writes the comma list back as P4.7 wrote it."""
-    alembic("upgrade", "3a4b5c6d7e85")
-    before = _shape(fresh, "conversation_messages")
-    with fresh.begin() as conn:
-        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
-                          "VALUES (1, 'a@x.io', 'a', 'h')"))
-        for role, agent_type, _ in AGENT_TYPES:
-            conn.execute(text("INSERT INTO conversation_messages (user_id, role, content, "
-                              "agent_type, warnings) VALUES (1, :r, 'x', :a, '[\"old\"]')"),
-                         {"r": role, "a": agent_type})
-    alembic("upgrade", "head")
-    with fresh.connect() as conn:
-        assert [r[0] for r in conn.execute(text(
-            "SELECT agents FROM conversation_messages ORDER BY id"))] == [
-            agents for _, _, agents in AGENT_TYPES]
-    alembic("downgrade", "3a4b5c6d7e85")
-    # The columns come back at the end of the table: Postgres can't place them
-    after = _shape(fresh, "conversation_messages")
-    assert (sorted(after[0]), after[1:]) == (sorted(before[0]), before[1:])
-    with fresh.connect() as conn:
-        assert [r[0] for r in conn.execute(text(
-            "SELECT agent_type FROM conversation_messages ORDER BY id"))] == [
-            "user", "holos", "holos", "physical", "physical", "mental", "nutrition,mental",
-            "physical,mental", "physical,nutrition,mental"]
-
-
-def test_the_mood_rating_goes_and_practice_logs_stay(fresh):
-    """5c6d7e8f9a07 (Part E #73): the guessed mood rating's columns go; every practice log
-    keeps the rest. The downgrade brings the columns back empty."""
-    alembic("upgrade", "4b5c6d7e8f96")
-    before = _shape(fresh, "mental_fitness_logs")
-    with fresh.begin() as conn:
-        conn.execute(text("INSERT INTO users (id, email, username, password_hash) "
-                          "VALUES (1, 'a@x.io', 'a', 'h')"))
-        conn.execute(text("INSERT INTO mental_fitness_logs (user_id, activity_type, "
-                          "duration_minutes, mood_before, mood_after, notes) VALUES "
-                          "(1, 'body_scan', 10, '2', '4', 'before bed'), "
-                          "(1, 'box_breathing', 5, NULL, NULL, NULL)"))
-    alembic("upgrade", "head")
-    columns = {c["name"] for c in inspect(fresh).get_columns("mental_fitness_logs")}
-    assert not columns & {"mood_before", "mood_after"}
-    rows = "SELECT activity_type, duration_minutes, notes FROM mental_fitness_logs ORDER BY id"
-    with fresh.connect() as conn:
-        assert conn.execute(text(rows)).all() == [("body_scan", 10.0, "before bed"),
-                                                  ("box_breathing", 5.0, None)]
-    alembic("downgrade", "4b5c6d7e8f96")
-    after = _shape(fresh, "mental_fitness_logs")  # the columns come back at the end
-    assert (sorted(after[0]), after[1:]) == (sorted(before[0]), before[1:])
-    with fresh.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM mental_fitness_logs WHERE "
-                                 "mood_before IS NOT NULL OR mood_after IS NOT NULL")).scalar() == 0
-        assert len(conn.execute(text(rows)).all()) == 2
+        assert conn.execute(text("SELECT count(*) FROM users")).scalar() == 1
 
 
 def test_schema_matches_models(migrated):
+    """Types and server defaults too: a lost default only shows when a row leaves it out."""
+    opts = {"compare_type": True, "compare_server_default": True}
     with migrated.connect() as conn:
-        diff = compare_metadata(
-            MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata
-        )
+        diff = compare_metadata(MigrationContext.configure(conn, opts=opts), Base.metadata)
     assert diff == []
+
+
+def test_check_constraints_match_models(migrated):
+    """Alembic doesn't compare CHECK constraints, so a dropped one would pass the test above."""
+    insp = inspect(migrated)
+    in_db = {(t, c["name"]) for t in insp.get_table_names()
+             for c in insp.get_check_constraints(t)}
+    in_models = {(t.name, c.name) for t in Base.metadata.tables.values()
+                 for c in t.constraints if isinstance(c, sa.CheckConstraint)}
+    assert in_models  # the models name some
+    assert in_db == in_models
 
 
 def test_every_user_foreign_key_cascades(migrated):
