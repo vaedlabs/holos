@@ -280,7 +280,11 @@ function Chat({ guest }) {
                 <EmptyTitle>Ask about a workout, a meal or how you feel</EmptyTitle>
                 <EmptyDescription>
                   Holos checks every answer against your health profile.{' '}
-                  {guest && <Link href="/profile" className="text-primary underline underline-offset-2">Add your health profile</Link>}
+                  {guest && (
+                    <Link href="/profile" className="text-primary underline underline-offset-2">
+                      {hasProfile(store) ? 'See your health profile' : 'Add your health profile'}
+                    </Link>
+                  )}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
@@ -324,6 +328,16 @@ function Chat({ guest }) {
 
     </div>
   )
+}
+
+/**
+ * A guest's saved profile with anything in it: then the empty chat links to it, not to adding one
+ * (D079: "Add your health profile" right after one was saved).
+ * @param {ReturnType<typeof guestStore> | null} store
+ */
+function hasProfile(store) {
+  const p = store?.profile()
+  return Boolean(p && (p.condition_ids.length || p.allergen_tags.length || p.diet_tags.length || (p.notes ?? '').trim()))
 }
 
 /**
