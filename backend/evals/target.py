@@ -109,8 +109,10 @@ class HolosTarget:
         services = build_services(provider, search=WebSearch(TapeSearch(self.live_search, tape),
                                                              self.store))
         principal = await self._principal(scenario.context.get("as", "guest"))
+        network = _network()  # one person's turns come from one address
         zone = scenario.context.get("timezone", "Asia/Kolkata")
         history: list[dict] = []
+        logs: list[dict] = []  # a guest's entries, as the browser keeps and sends them
         every: list[tuple[str, dict]] = []
         messages = [*scenario.input.get("turns", []), scenario.input["message"]]
         with _said_at(scenario.context.get("at"), zone):
@@ -121,8 +123,8 @@ class HolosTarget:
                 if principal.user_id is None:
                     profile = scenario.context.get("profile")
                     payload |= {"guest_profile": {**EMPTY_PROFILE, **profile} if profile else None,
-                                "guest_history": history[-6:]}
-                response = await self._post(services, principal, payload)
+                                "guest_history": history[-6:], "guest_logs": logs[-50:]}
+                response = await self._post(services, principal, payload, network)
                 # A refused request is a broken trial, never a pass with nothing to check
                 if response.status_code != 200 or "event: done" not in response.text:
                     raise RuntimeError(f"turn not answered: HTTP {response.status_code} "
@@ -134,6 +136,7 @@ class HolosTarget:
                 done = [d for n, d in events if n == "done"]
                 if done and done[-1].get("said") and done[-1].get("turn"):  # a guest's, signed
                     history += [done[-1]["said"], done[-1]["turn"]]
+                    logs += _guest_logs(events, done[-1]["turn"].get("ts"))
         profile = scenario.context.get("profile")
         result = HolosResult(events, provider.seen[seen:], provider.seen, every,
                              {**EMPTY_PROFILE, **profile} if profile else None)
@@ -152,7 +155,8 @@ class HolosTarget:
         raw, session = await self.store.create_session(kind, ipk, user_id=user_id)
         return Principal(session, raw, ipk)
 
-    async def _post(self, services, principal: Principal, payload: dict) -> httpx.Response:
+    async def _post(self, services, principal: Principal, payload: dict,
+                    network: str) -> httpx.Response:
         app = FastAPI()
         app.add_exception_handler(ApiError, api_error_handler)
         app.include_router(chat.router)
@@ -167,11 +171,30 @@ class HolosTarget:
         headers = {"content-type": f"multipart/form-data; boundary={BOUNDARY}",
                    "origin": self.settings.app_origin,
                    "x-csrf-token": csrf_token(principal.raw_session_id, self.settings)}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+        transport = httpx.ASGITransport(app=app, client=(network, 50000))
+        async with httpx.AsyncClient(transport=transport,
                                      base_url="http://evals", timeout=180,
                                      cookies=cookies) as client:
             return await client.post("/agents/chat/stream", content=_form(payload),
                                       headers=headers)
+
+
+def _network() -> str:
+    """An address of its own for each trial: from one address, a run of 300 trials meets
+    the per-network cap (`limits.GUEST_IP_REQUESTS`), which is for one network, not a whole
+    test run (P6.2b's live run: 12 trials refused with 429). The caps are tested in
+    test_admission.py, not here."""
+    n = uuid.uuid4().int
+    return f"10.{n >> 16 & 255}.{n >> 8 & 255}.{n & 255}"
+
+
+def _guest_logs(events: list[tuple[str, dict]], ts: str | None) -> list[dict]:
+    """What the browser stores from a guest's `committed` event (guestStore.js), so the
+    next turn's repeat check sees it: a guest's correction is matched as an account's is
+    (E075's design rules: guests and accounts the same)."""
+    return [{"id": uuid.uuid4().hex, "entry": w["entry"], "at": w.get("at") or ts}
+            for name, d in events if name == "committed"
+            for w in d.get("writes", []) if w.get("entry")]
 
 
 def _form(payload: dict) -> bytes:

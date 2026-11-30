@@ -94,7 +94,8 @@ async def test_the_same_lunch_twice_waits_with_the_earlier_entry_named(store, as
     tool = models.fakes["nutrition"].calls[1].messages[-1].output
     assert tool["status"] == "held" and tool["code"] == "repeat"
     assert "Lunch: Dal, 11:30 am" in tool["next"]
-    assert "tap Replace on the card below" in tool["next"]  # it can be replaced (#67)
+    # It can be replaced (#67): told as the choice, never the card (E075 (1))
+    assert "let it replace the earlier entry" in tool["next"] and "card" not in tool["next"]
     # "Is logged" is removed as ever; the card answers it, and nothing says "not saved"
     text = "".join(d["chunk"] for n, d in events if n == "text")
     assert text == "Rice and dal is a good lunch."
@@ -144,18 +145,35 @@ async def test_a_lunch_named_as_one_food_repeats_the_same_lunch_as_three(
     assert "committed" not in _names(events)
 
 
-@pytest.mark.parametrize("earlier, args", [
-    (timedelta(days=1), LUNCH),  # yesterday's lunch
-    (timedelta(hours=4), {"meal": "breakfast", "foods": [DAL]}),  # another meal
-    (timedelta(hours=1), {"meal": "lunch", "foods": [RICE]}),  # no food in common
-], ids=["another-day", "another-meal", "another-food"])
-async def test_a_meal_that_isnt_a_repeat_saves(store, async_engine, lunchtime, earlier, args):
+SNACK = {"meal": "snack", "foods": [DAL]}
+
+
+@pytest.mark.parametrize("earlier, args, new", [
+    (timedelta(days=1), LUNCH, LUNCH),  # yesterday's lunch
+    (timedelta(hours=4), {"meal": "breakfast", "foods": [DAL]}, LUNCH),  # another meal
+    (timedelta(hours=1), {"meal": "snack", "foods": [RICE]}, SNACK),  # a snack, no food in common
+], ids=["another-day", "another-meal", "another-snack"])
+async def test_a_meal_that_isnt_a_repeat_saves(store, async_engine, lunchtime, earlier, args,
+                                               new):
     me = await account(store, async_engine)
     await _logged(async_engine, me.user_id, "meal", args, lunchtime - earlier)
     _, _, events = await _turn(store, async_engine, me, "nutrition",
-                               [("log_meal", LUNCH)], _lunch())
+                               [("log_meal", new)], _lunch())
     assert "committed" in _names(events) and _pending(events) == []
     assert await _count(async_engine, "nutrition_logs") == 2
+
+
+async def test_a_second_lunch_with_another_food_waits(store, async_engine, lunchtime):
+    """D065 (a): "it was poha, not upma" saved a second breakfast; a second main meal that
+    day now waits on the repeat card, to replace the first (owner, 30 Nov 2026)."""
+    me = await account(store, async_engine)
+    await _logged(async_engine, me.user_id, "meal", {"meal": "lunch", "foods": [RICE]},
+                  lunchtime - timedelta(hours=1))
+    _, _, events = await _turn(store, async_engine, me, "nutrition",
+                               [("log_meal", LUNCH)], _lunch())
+    [card] = _pending(events)
+    assert card["repeat_of"]["summary"] == "Lunch: Rice" and "committed" not in _names(events)
+    assert await _count(async_engine, "nutrition_logs") == 1
 
 
 @pytest.mark.parametrize("hours, held", [(1, True), (2, True), (3, False), (-1.5, True)])
@@ -228,7 +246,7 @@ async def test_one_activity_logged_twice_in_one_turn_waits_once(store, async_eng
     [card] = _pending(events)
     assert card["repeat_of"]["this_turn"] is True and card["repeat_of"]["log_id"] is None
     tool = models.fakes["physical"].calls[1].messages[-1].output
-    assert "Replace" not in tool["next"] and "Don't mention a card" in tool["next"]
+    assert "replace" not in tool["next"] and "Don't mention the choice" in tool["next"]
     # Nothing to replace: it isn't saved until the turn is
     response = await _confirm(app, me, card["write_id"], {"replace": True})
     assert response.status_code == 400

@@ -15,6 +15,7 @@ user-scoped repositories that take the user from the session, never from the req
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -77,17 +78,21 @@ def _turn(row) -> HistoryTurn:
 async def save_turn[T](principal: Principal, sessions: Sessions,
                        client_request_id: uuid.UUID, message: str, turn: HistoryTurn,
                        also: Callable[[AsyncSession], Awaitable[T]] | None = None,
-                       image_key: str | None = None, trace_id: str | None = None
-                       ) -> T | None:
+                       image_key: str | None = None, trace_id: str | None = None,
+                       said: datetime | None = None) -> T | None:
     """The person's message and the answer's history text, in one transaction (C.2
     stage 13), with `also` (the turn's writes) in the same one. The message carries
     `client_request_id`: its unique key is the second lock against a request answered
-    twice (C.5). What the person saw follows with `save_display`."""
+    twice (C.5). What the person saw follows with `save_display`. `said`: when the person
+    sent it, the turn's one time, as a guest's signed turn and the turn's entries carry
+    (Part E #51); the coach reads it on the turn ("[10:00 am · already answered]"). Else
+    the database's now, seconds later."""
     async with sessions() as session, session.begin():
         messages = MessageRepository(session, principal.user_id)
         await messages.add("user", message, image_path=image_key,
-                           client_request_id=client_request_id)
-        await messages.add("assistant", turn.content, agents=turn.agents, trace_id=trace_id)
+                           client_request_id=client_request_id, created_at=said)
+        await messages.add("assistant", turn.content, agents=turn.agents, trace_id=trace_id,
+                           created_at=said)
         return await also(session) if also is not None else None
 
 

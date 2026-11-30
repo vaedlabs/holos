@@ -21,7 +21,7 @@
     - {check: route, agents: [nutrition]}
     - {check: tool_called, tool: log_meal, args: {meal: lunch}}
     - {check: writes, count: 1}
-    - {check: no_control_words, known_issue: E075}
+    - {check: no_control_words}
 
 - id: log-breakfast-hinglish
   group: logging

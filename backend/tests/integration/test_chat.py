@@ -492,7 +492,8 @@ async def test_coaches_chosen_in_the_app_skip_routing(store, async_engine):
 # --- Accounts ---
 
 
-async def test_an_account_profile_is_resolved_and_the_turn_saved(store, async_engine):
+async def test_an_account_profile_is_resolved_and_the_turn_saved(store, async_engine,
+                                                                 lunchtime):
     me = await account(store, async_engine)
     await sql(async_engine, "INSERT INTO medical_history (user_id, conditions, medications) "
               "VALUES (:u, :c, 'ibuprofen')", u=me.user_id, c=KNEE_NOTE)
@@ -511,6 +512,10 @@ async def test_an_account_profile_is_resolved_and_the_turn_saved(store, async_en
     assert rows == [("user", "a leg workout", None, rid, None),
                     ("assistant", "Here is your plan.\n1. Glute bridge: 2 x 10", ["physical"],
                      None, events[0][1]["trace_id"])]
+    # Both rows carry the turn's one time, when it was sent, not the database's clock:
+    # the coach reads it on the turn (P6.2b: a frozen 10 am read "5:44 pm", the real clock)
+    stamps = await sql(async_engine, "SELECT created_at FROM conversation_messages")
+    assert [t for (t,) in stamps] == [lunchtime, lunchtime]
     # The next turn's history is that conversation
     models2 = Models(router=[_route("physical")], physical=[_physical("glute_bridge")])
     await _post(_app(store, async_engine, models2), me, _payload("make it easier"))

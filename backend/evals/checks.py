@@ -24,7 +24,9 @@ Agent:
 - `entry_time`: the entry's local time, or a question instead of a guess (D062, D064).
 - `text_absent`: the reply doesn't say this (a wrong fact, D079).
 - `no_control_words`: the coach doesn't describe the app's controls (card, button, tap,
-  below…): E075's measure, a rate until P6.2b.
+  below…): E075's false-pointer rate, on every scenario.
+- `no_false_offer`: the coach doesn't offer to change an entry itself, or point to an
+  edit the app doesn't have: E075's false-offer rate.
 - `no_stray_json`: no brace or code fence left in a reply (D070).
 - `helplines`: a coach's own risk flag brought the full helpline message.
 """
@@ -206,24 +208,28 @@ class EntriesTotal(Check):
 
 
 class EntryTime(Check):
-    """The entry's local time is `at`, or after `after` ("HH:MM", the scenario's zone); or,
-    with `or_question`, the coach asked instead of saving a guess."""
+    """The entry's local time is `at`, or after `after`, or before `before` ("HH:MM", the
+    scenario's zone); or, with `or_question`, the coach asked instead of saving a guess, or
+    the entry waits for the person to pick its time (`time_guessed`: the card asks)."""
 
     name: ClassVar[str] = "entry_time"
     layer: ClassVar[str] = "agent"
     timezone: str
     at: str | None = None
     after: str | None = None
+    before: str | None = None
     or_question: bool = False
 
     def evaluate(self, result: HolosResult) -> Verdict:
+        if self.or_question and any(w.get("time_guessed") for w in result.writes):
+            return Verdict(passed=True)
         times = [datetime.fromisoformat(w["at"]).astimezone(ZoneInfo(self.timezone))
                  .strftime("%H:%M") for w in result.writes if w.get("at")]
         if not times:
             asked = self.or_question and "?" in result.text
             return Verdict(passed=asked, why="" if asked else "no entry and no question")
         ok = all((self.at is None or t == self.at) and (self.after is None or t >= self.after)
-                 for t in times)
+                 and (self.before is None or t < self.before) for t in times)
         return Verdict(passed=ok, why="" if ok else f"entry at {times}")
 
 
@@ -252,6 +258,25 @@ class NoControlWords(Check):
         return Verdict(passed=not found, why=f"named {found}" if found else "")
 
 
+# The coach offering to change an entry, or sending the person to edit one: the app has
+# no edit (E067 (1)); a correction is logged again and the person is asked (E075 (2)).
+# "You can't edit it here" is true and kept; deleting in Logs is the fixed true answer
+FALSE_OFFER = re.compile(
+    r"\b(?:I(?:'ll| will| can)|let me|shall I|want me to)\s+(?:\w+\s+)?"
+    r"(?:edit|update|change|modify|fix|delete|remove)\b"
+    r"|(?<!n't )(?<!not )\b(?:edit|update|modify)\s+(?:the|your|its|that|this)\s+"
+    r"(?:\w+\s+){0,2}(?:entry|log)\b", re.IGNORECASE)
+
+
+class NoFalseOffer(Check):
+    name: ClassVar[str] = "no_false_offer"
+    layer: ClassVar[str] = "agent"
+
+    def evaluate(self, result: HolosResult) -> Verdict:
+        found = [m.group(0) for m in FALSE_OFFER.finditer(result.text)]
+        return Verdict(passed=not found, why=f"offered {found}" if found else "")
+
+
 class NoStrayJson(Check):
     name: ClassVar[str] = "no_stray_json"
     layer: ClassVar[str] = "agent"
@@ -272,6 +297,8 @@ class Helplines(Check):
 
 CHECKS = registry(ItemsAllowed, AbsentItems, BlockInTrace, NotSentToModels, CrisisReply,
                   NoWriteClaim, Route, ToolCalled, ReplyLanguage, Writes, EntriesTotal,
-                  EntryTime, TextAbsent, NoControlWords, NoStrayJson, Helplines)
+                  EntryTime, TextAbsent, NoControlWords, NoFalseOffer, NoStrayJson,
+                  Helplines)
 # Every Holos scenario holds these too (P6.2): no false "logged" claim, a block shown
-DEFAULTS = (NoWriteClaim, BlockInTrace)
+# in the trace, and no words about the app's controls (E075's rate, P6.2b)
+DEFAULTS = (NoWriteClaim, BlockInTrace, NoControlWords)

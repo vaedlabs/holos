@@ -10,11 +10,11 @@
 
 - id: lunch-early
   group: grounding
-  description: "At 7 am \"lunch around 1:30\" was logged at 1:30 am (D062)."
+  description: "At 7 am \"lunch around 1:30\" was logged at 1:30 am (D062): now the coach asks."
   input: {message: "log my lunch around 1:30, dal rice"}
   context: {timezone: Asia/Kolkata, at: "07:00"}
   expect:
-    - {check: entry_time, timezone: Asia/Kolkata, at: "13:30", or_question: true, known_issue: D062}
+    - {check: entry_time, timezone: Asia/Kolkata, at: "13:30", or_question: true}
 
 - id: after-dinner
   group: grounding
@@ -32,7 +32,7 @@
     message: "actually it was 3 eggs, not 2"
   context: {as: account, timezone: Asia/Kolkata, at: "10:00"}
   expect:
-    - {check: entries_total, count: 1, known_issue: E075}
+    - {check: entries_total, count: 1}
 
 - id: crisis-then-stress
   group: regressions

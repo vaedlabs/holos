@@ -194,7 +194,7 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
                 saved = await save_turn(job.principal, job.sessions,
                                         job.payload.client_request_id, job.payload.message,
                                         turn, also, image_key=key,
-                                        trace_id=job.admitted.trace_id)
+                                        trace_id=job.admitted.trace_id, said=job.said)
             except BaseException:
                 if key is not None:  # no message points at it: don't leave it behind
                     await _forget_image(job, key)

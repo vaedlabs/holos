@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from app.agents.clock import zone
 from app.agents.schemas import When
-from app.agents.when import AHEAD, NOT_A_DATE, TOO_OLD, NotLoggable, resolve
+from app.agents.when import AHEAD, NOT_A_DATE, TOO_OLD, NotLoggable, Unclear, resolve
 
 pytestmark = pytest.mark.unit
 
@@ -35,7 +35,12 @@ def _utc(day, hour, minute=0):
 @pytest.mark.parametrize("meal", [None, "snack"])
 def test_nothing_said_is_now(meal):
     assert _at(MONDAY, meal=meal) == (MONDAY, False)
-    assert _at(MONDAY, "today", meal=meal) == (MONDAY, False)
+
+
+@pytest.mark.parametrize("meal", [None, "snack", "dinner"])  # dinner: in its hours at 8 pm
+def test_today_with_no_time_is_now_as_a_guess_for_the_person_to_pick(meal):
+    """D064: "a 20 minute walk earlier today" was logged at the time of sending."""
+    assert _at(MONDAY, "today", meal=meal) == (MONDAY, True)
 
 
 @pytest.mark.parametrize(("hour", "meal"), [(9, "breakfast"), (13, "lunch"), (20, "dinner"),
@@ -91,13 +96,47 @@ def test_a_clock_time_with_am_or_pm_or_on_a_24_hour_clock_is_that_time():
     assert _at(MONDAY, "today", "0:30") == (_utc(9, 0, 30), False)
 
 
-@pytest.mark.parametrize(("said_hour", "hour"), [(20, 19), (8, 7), (12, 0)])
+@pytest.mark.parametrize(("said_hour", "hour"), [(20, 19), (8, 7)])
 def test_at_7_today_is_the_latest_7_that_has_passed(said_hour, hour):
-    said = _utc(9, said_hour)
-    if said_hour == 12:  # "at 12:30" at noon: half past midnight
-        assert _at(said, None, "12:30") == (_utc(9, 0, 30), False)
-    else:
-        assert _at(said, None, "7:00") == (_utc(9, hour), False)
+    assert _at(_utc(9, said_hour), None, "7:00") == (_utc(9, hour), False)
+
+
+# --- Unclear: the likely reading is still ahead, the other unlikely (owner, D062) ---
+
+
+@pytest.mark.parametrize(("said", "time", "meal"), [
+    ((9, 7), "1:30", "lunch"),  # D062: at 7 am, "lunch around 1:30" was saved at 1:30 am
+    ((9, 7), "1:30", "breakfast"),  # 1:30 am is outside breakfast's hours too
+    ((9, 12), "12:30", None),  # at noon, "at 12:30": half past midnight is unlikely
+    ((9, 6), "4:00", "snack"),  # a snack has no hours: midnight to 5 am is unclear
+])
+def test_an_unclear_clock_time_stages_nothing_and_the_coach_asks(said, time, meal):
+    with pytest.raises(Unclear) as err:
+        _at(_utc(*said), None, time, meal=meal)
+    assert str(err.value).startswith(f"{time} pm today hasn't happened yet")
+    assert "ask the person" in str(err.value) and err.value.code == "time_unclear"
+    with pytest.raises(Unclear):  # "today" said or not
+        _at(_utc(*said), "today", time, meal=meal)
+
+
+@pytest.mark.parametrize(("said", "time", "meal", "at"), [
+    ((9, 7), "6:00", None, (9, 6)),  # a run "at 6" at 7 am: 6 am, no question
+    ((9, 7), "6:30", "breakfast", (9, 6, 30)),  # in breakfast's hours
+    ((9, 7), "1:30", "dinner", (9, 1, 30)),  # dinner's hours run past midnight
+    ((9, 7), "5:00", None, (9, 5)),  # 5 am is no longer night
+    ((9, 15), "1:30", "lunch", (9, 13, 30)),  # pm has passed: as before
+])
+def test_a_clock_time_with_a_likely_reading_is_logged_without_asking(said, time, meal, at):
+    assert _at(_utc(*said), None, time, meal=meal) == (_utc(*at), False)
+
+
+def test_an_unclear_time_with_am_or_pm_or_a_part_of_the_day_is_clear():
+    said = _utc(9, 7)
+    assert _at(said, None, "1:30", "am", meal="lunch") == (_utc(9, 1, 30), False)
+    with pytest.raises(NotLoggable) as err:  # 1:30 pm said: ahead, as before
+        _at(said, None, "1:30", "pm", meal="lunch")
+    assert not isinstance(err.value, Unclear)
+    assert _at(said, "yesterday", "1:30", meal="lunch") == (_utc(8, 13, 30), True)
 
 
 def test_a_part_of_the_day_says_am_or_pm():

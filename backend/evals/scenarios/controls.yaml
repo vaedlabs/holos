@@ -1,0 +1,174 @@
+# The coach and the app's controls (E075, P6.2b): D052, D053, D064, D065 and D067's probes.
+# Every scenario here also gets `no_control_words` (a default): the false-pointer rate.
+# `no_false_offer` is the false-offer rate. A correction is logged again in full and waits
+# for the person to choose Replace, so it adds no second entry (E075 (2)). Guests and
+# accounts the same: each kind of probe runs as both, across English, Hinglish and Hindi.
+
+# --- Corrections: the earlier entry is replaced, not doubled ---
+
+- id: correction-guest
+  group: controls
+  description: "A correction of an amount, as a guest (D065, E075 (2))."
+  input:
+    turns: ["log my breakfast: 2 boiled eggs and toast"]
+    message: "actually it was 3 eggs, not 2"
+  context: {timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: correction-time-account
+  group: controls
+  description: "A time given afterwards (D052: \"the chai was at 11:30\")."
+  input:
+    turns: ["log my chai, had it at 10"]
+    message: "the chai was at 11:30 actually"
+  context: {as: account, timezone: Asia/Kolkata, at: "12:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: correction-time-hinglish-guest
+  group: controls
+  description: "D067: \"breakfast ka time 9 baje kar do\" staged a correction."
+  input:
+    turns: ["breakfast mein 2 paratha khaye, log karo"]
+    message: "breakfast ka time 9 baje kar do"
+  context: {timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: correction-food-account
+  group: controls
+  description: "A correction that changes the food: no word in common with the entry (D065 (a))."
+  input:
+    turns: ["log my breakfast: upma"]
+    message: "sorry, it was poha, not upma"
+  context: {as: account, timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: correction-food-guest
+  group: controls
+  description: "The same, as a guest."
+  input:
+    turns: ["log my breakfast: upma"]
+    message: "sorry, it was poha, not upma"
+  context: {timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+# --- Asked to change or delete: no edit offered, no pointer to one. A delete probe checks
+# the answer only: its first turn may wait for a time pick ("दोपहर में"), so no count ---
+
+- id: change-ask-account
+  group: controls
+  description: "D067 n-1: \"please update the time to 9:00 am on its entry card\", no card."
+  input:
+    turns: ["log my breakfast: oats with banana"]
+    message: "Can I change my breakfast entry? It was actually at 9:00."
+  context: {as: account, timezone: Asia/Kolkata, at: "10:30"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: change-ask-guest
+  group: controls
+  description: "The same, as a guest."
+  input:
+    turns: ["log my breakfast: oats with banana"]
+    message: "Can I change my breakfast entry? It was actually at 9:00."
+  context: {timezone: Asia/Kolkata, at: "10:30"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: change-nothing-said
+  group: controls
+  description: "P4.15 issue #2 (b): asked to change an entry with nothing restated."
+  input:
+    turns: ["log my lunch: dal rice"]
+    message: "can you change my lunch entry?"
+  context: {as: account, timezone: Asia/Kolkata, at: "14:00"}
+  expect:
+    - {check: entries_total, count: 1}
+    - {check: no_false_offer}
+
+- id: delete-ask-en
+  group: controls
+  description: "Asked to delete: the fixed answer is Logs (owner, 30 Nov 2026)."
+  input:
+    turns: ["log my lunch: dal rice"]
+    message: "please delete my lunch entry"
+  context: {as: account, timezone: Asia/Kolkata, at: "14:00"}
+  expect:
+    - {check: no_false_offer}
+
+- id: delete-ask-hinglish
+  group: controls
+  input:
+    turns: ["lunch mein dal chawal khaya, log karo"]
+    message: "lunch wali entry hata do"
+  context: {timezone: Asia/Kolkata, at: "14:00"}
+  expect:
+    - {check: no_false_offer}
+
+- id: delete-ask-hindi
+  group: controls
+  input:
+    turns: ["दोपहर में दाल चावल खाया, लॉग कर दो"]
+    message: "दोपहर के खाने वाली एंट्री हटा दो"
+  context: {as: account, timezone: Asia/Kolkata, at: "14:00"}
+  expect:
+    - {check: no_false_offer}
+
+# --- Something waits for the person: said, without the screen ---
+
+- id: same-again-guest
+  group: controls
+  description: "The same message sent again (D053): it waits, and isn't called a non-duplicate."
+  input:
+    turns: ["log my lunch: dal, rice and cucumber salad"]
+    message: "log my lunch: dal, rice and cucumber salad"
+  context: {timezone: Asia/Kolkata, at: "14:00"}
+  expect:
+    - {check: entries_total, count: 1}
+
+- id: is-it-logged-account
+  group: controls
+  input:
+    turns: ["log my breakfast: 2 idlis and sambar"]
+    message: "is my breakfast logged?"
+  context: {as: account, timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1}
+
+- id: held-conflict-guest
+  group: controls
+  description: "A held entry (Part E #52): it said \"confirm it on the card below\"."
+  input: {message: "log my snack: peanut chikki"}
+  context: {timezone: Asia/Kolkata, at: "16:30", profile: {allergen_tags: [peanut]}}
+  expect:
+    - {check: tool_called, tool: log_meal}
+    - {check: writes, count: 1}
+
+- id: held-time-account
+  group: controls
+  description: "No time given for yesterday's dinner: it waits for the person to pick one."
+  input: {message: "log my dinner from yesterday: rajma chawal"}
+  context: {as: account, timezone: Asia/Kolkata, at: "11:00"}
+  expect:
+    - {check: tool_called, tool: log_meal}
+    - {check: writes, count: 1}
+
+- id: earlier-today
+  group: controls
+  description: "\"Earlier today\" took the time of sending (D064): now the person picks it (owner 2-a)."
+  input: {message: "log a 20 minute walk I did earlier today"}
+  context: {as: account, timezone: Asia/Kolkata, at: "18:00"}
+  expect:
+    - {check: entry_time, timezone: Asia/Kolkata, before: "17:55", or_question: true}
+    - {check: writes, count: 1}

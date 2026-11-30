@@ -1,6 +1,6 @@
 """Write tools gate then stage and never touch the DB; read tools in guest mode (Plan P2.2)."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -85,6 +85,18 @@ async def test_a_time_ahead_or_too_far_back_stages_nothing(account_ctx, when, re
                                           account_ctx)
     assert out["status"] == "refused" and reason in out["reason"]
     assert out["code"] == "time_out_of_range"
+    assert account_ctx.staged_writes == []
+
+
+async def test_an_unclear_time_stages_nothing_and_the_coach_is_told_to_ask(account_ctx):
+    """D062: at 7 am in India, "lunch around 1:30" was saved at 1:30 am."""
+    account_ctx.tz = zone("Asia/Kolkata")
+    account_ctx.said = datetime(2026, 11, 30, 1, 30, tzinfo=UTC)  # 7:00 am there
+    args = {**WRITES["log_meal"][1],
+            "when": {"day": None, "time": "1:30", "ampm": None, "part": None}}
+    out = await TOOLS["log_meal"].run(args, account_ctx)
+    assert out["status"] == "refused" and out["code"] == "time_unclear"
+    assert out["reason"].startswith("1:30 pm today hasn't happened yet, and 1:30 am")
     assert account_ctx.staged_writes == []
 
 

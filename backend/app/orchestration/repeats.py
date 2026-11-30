@@ -9,9 +9,12 @@ message sent again, or with a time given afterwards ("the chai was at 11:30"). W
 only steers the model, so the match is code (Part E #65): a meal with the same meal slot
 on the same day and a food in common (names folded as the gate folds them); a workout or
 practice with the same catalogue ID within 2 hours (another activity: also the same
-name). A food is in common when every word of one food's name is in the other's (owner,
-16 Nov 2026, Part E #67): live, one lunch sent twice came back as "Dal", "Rice",
-"Cucumber salad" and then as one food, "Dal, rice and cucumber salad". A match isn't
+name). A breakfast, lunch or dinner needs no food in common (owner, 30 Nov 2026, D065 (a)):
+"it was poha, not upma" shares no word, and saved a second breakfast; one a day is the
+norm, so a second asks, and a snack keeps the rule. A food is in common when every word
+of one food's name is in the other's (owner, 16 Nov 2026, Part E #67): live, one lunch
+sent twice came back as "Dal", "Rice", "Cucumber salad" and then as one food, "Dal, rice
+and cucumber salad". A match isn't
 saved: it waits on the repeat card. An account's entries are read from its logs; a
 guest's are the ones the browser sent (the last 7 days, at most 50), which only the
 guest could change, and only for their own card. Entries staged earlier in the same
@@ -48,6 +51,7 @@ log = logging.getLogger(__name__)
 _REPOS = {"workout": WorkoutLogRepository, "meal": NutritionLogRepository,
           "practice": MentalLogRepository}
 WORD = re.compile(f"{WORD_CHAR}+")
+MAIN_MEALS = frozenset({"breakfast", "lunch", "dinner"})  # a second one that day asks
 
 
 @dataclass(frozen=True)
@@ -69,7 +73,8 @@ def same_entry(new: Logged, old: Logged, tz: ZoneInfo) -> bool:
         return False
     if new.kind == "meal":
         return (new.at.astimezone(tz).date() == old.at.astimezone(tz).date()
-                and any(a <= b or b <= a for a in new.foods for b in old.foods))
+                and (new.key in MAIN_MEALS
+                     or any(a <= b or b <= a for a in new.foods for b in old.foods)))
     return abs(new.at - old.at) <= REPEAT_WINDOW
 
 

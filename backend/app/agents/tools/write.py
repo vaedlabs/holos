@@ -12,9 +12,9 @@ the usual time, and the entry waits for them to pick it on the card.
 
 After the gate, an entry matching one already logged (the same meal that day, the same
 exercise or practice within 2 hours) waits on the repeat card instead of being saved
-again: Log again, Replace or Don't log (Part E #67), and the coach may point to
-Replace for a correction. Wording only steers the model; a re-log has to be caught in
-code (Part E #65).
+again: Log again, Replace or Don't log (Part E #67); the coach is told of the choice,
+never of the card (E075 (1)). Wording only steers the model; a re-log has to be caught
+in code (Part E #65).
 """
 
 from datetime import UTC, datetime
@@ -64,15 +64,15 @@ def _amounts(meal: LogMealArgs) -> str:
 
 
 # What the coach says about a held entry (Part E #52): live, it said "I couldn't save
-# this snack" in 2 of 4 turns while the card below offered Confirm
-HELD = ("Not refused and not saved yet: it waits for the person to confirm it on the card "
-        "below your reply, where they can also choose Don't log. Say what conflicts, if "
-        "anything, and that they can confirm it there. Don't say it was refused, couldn't "
-        "be saved, or was logged.")
+# this snack" in 2 of 4 turns while the card below offered Confirm. What is staged, never
+# the screen: told of "the card below", the coach repeated it (E075 (1))
+HELD = ("Not refused and not saved yet: it waits for the person to confirm it or not, "
+        "and Holos asks them. Say what conflicts, if anything, and that it waits for "
+        "them. Don't say it was refused, couldn't be saved, or was logged.")
 # Part E #51: no time given, so the card asks for one (owner, 9 Nov 2026)
-HELD_TIME = ("Not saved yet: the person didn't say what time, so it waits on the card below "
-             "your reply with {} filled in, for them to pick the time and confirm. Say so "
-             "briefly. Don't say it was refused, couldn't be saved, or was logged.")
+HELD_TIME = ("Not saved yet: the person didn't say what time, so it waits with {} filled "
+             "in, and Holos asks them to pick the time and confirm. Say so briefly. Don't "
+             "say it was refused, couldn't be saved, or was logged.")
 # Part E #67: the entry matches one already logged, so it waits on the repeat card; the
 # coach may answer "is it logged?" truthfully, in words the claim check doesn't remove,
 # and point to Replace for a correction (one already saved can be replaced). Told "so it
@@ -82,13 +82,14 @@ REPEAT = ("It matches an entry already in the person's log ({}), so it waits for
           "what they had or did and when, without the words logged, saved, recorded or "
           "noted. Don't say it isn't a duplicate or a repeat, or that it wasn't added. "
           "Don't say you logged, saved, changed or updated anything.")
-# Owner (16 Nov 2026, Part E #67): told nothing of the card, the coach answered a
-# correction with "I couldn't change its time to 11:30" over a card offering Replace
-REPEAT_SAVED = (" A card below your reply lets them log it again, replace the earlier entry "
-                "with this one, or not log it. If they were correcting the earlier entry (its "
-                "time or a detail), say in one short sentence that they can tap Replace on "
-                "the card below; otherwise don't mention the card.")
-REPEAT_THIS_TURN = " Don't mention a card or a question about it."
+# Owner (16 Nov 2026, Part E #67): told nothing of the choice, the coach answered a
+# correction with "I couldn't change its time to 11:30" over a card offering Replace;
+# told of the card, it named it where no card was (E075 (1)): the choice, not the screen
+REPEAT_SAVED = (" Holos asks them whether to log it again, let it replace the earlier entry, "
+                "or not log it. If they were correcting the earlier entry (its time, food or "
+                "amount), say in one short sentence that the corrected entry waits for them "
+                "to confirm it replaces the earlier one; otherwise don't mention the choice.")
+REPEAT_THIS_TURN = " Don't mention the choice or any question about it."
 
 
 # Part E #59: a model told to log 40 entries in one message saved 40
@@ -132,7 +133,7 @@ async def _stage(kind: WriteKind, args: BaseModel, ctx: ToolContext) -> dict[str
     try:
         when = resolve(args.when, getattr(args, "meal", None), said, ctx.tz)
     except NotLoggable as exc:
-        return _refused("time_out_of_range", str(exc))
+        return _refused(exc.code, str(exc))
     gate = await ctx.gate_write(kind, args, ctx)
     ctx.decisions.extend(gate.decisions)
     if not gate.allowed:
@@ -172,7 +173,12 @@ async def log_practice(args: LogPracticeArgs, ctx: ToolContext) -> dict[str, Any
     return await _stage("practice", args, ctx)
 
 
-_DESCRIPTION = "Log a {} for the user. It is saved only after the reply passes the safety check."
+# A correction is logged again in full, which brings the choice to replace (E075 (2)):
+# "breakfast ka time 9 baje kar do" did; "can I change my breakfast to 9:00" offered an edit
+_DESCRIPTION = ("Log a {} for the user. It is saved only after the reply passes the safety "
+                "check. To change one already logged (its time, food or amount), call this "
+                "with the whole corrected entry: the person is asked whether it replaces the "
+                "earlier one.")
 
 LOG_WORKOUT = Tool("log_workout", "write", _DESCRIPTION.format("workout"), LogWorkoutArgs,
                    log_workout)

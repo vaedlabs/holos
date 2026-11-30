@@ -532,6 +532,18 @@ failures:
       - tests/integration/test_writes.py::test_a_time_ahead_of_now_logs_nothing_and_the_coach_says_so
     seen_live: null
 
+  - id: tools.log_time_unclear
+    layer: tools
+    what: Today's clock time with no am or pm whose pm reading is still ahead and whose am reading is unlikely (outside the meal's hours, or midnight to 5 am).
+    cause: none
+    handling: Refused with code time_unclear before the gate, nothing staged; the coach is told to ask which they meant (owner, D062).
+    person_sees: The coach asks, e.g. "1:30 pm today hasn't happened yet; did you mean yesterday?"
+    code: null
+    tests:
+      - tests/unit/agents/test_when.py::test_an_unclear_clock_time_stages_nothing_and_the_coach_asks
+      - tests/unit/tools/test_write_and_read_tools.py::test_an_unclear_time_stages_nothing_and_the_coach_is_told_to_ask
+    seen_live: "2026-11-23: at 7 am, \"lunch around 1:30\" logged at 1:30 am (D062)"
+
   - id: tools.writes_off
     layer: tools
     what: A log tool is called by a call that doesn't answer the person's message (a retry, the explain call).

@@ -33,10 +33,10 @@ def _same(new, old, new_at=AT, old_at=AT, tz=INDIA) -> bool:
 
 
 @pytest.mark.parametrize("new, old, same", [
-    (("lunch", "Dal", "Rice"), ("lunch", "Dal"), True),
-    (("lunch", "Masala-Chai"), ("lunch", "masala chai"), True),  # folded like the gate
+    (("snack", "Dal", "Rice"), ("snack", "Dal"), True),
+    (("snack", "Masala-Chai"), ("snack", "masala chai"), True),  # folded like the gate
     (("lunch", "Dal"), ("dinner", "Dal"), False),  # the slot matters
-    (("lunch", "Dal"), ("lunch", "Rice"), False),  # no food in common
+    (("snack", "Dal"), ("snack", "Rice"), False),  # no food in common
     # Live (Part E #67): one lunch sent twice, the foods split differently
     (("lunch", "Dal, rice and cucumber salad"), ("lunch", "Dal", "Rice", "Cucumber salad"),
      True),
@@ -45,10 +45,19 @@ def _same(new, old, new_at=AT, old_at=AT, tz=INDIA) -> bool:
     (("snack", "Chai"), ("snack", "Masala chai"), True),
     # A shared "and" isn't a food
     (("snack", "Chai and biscuits"), ("snack", "Apple and banana"), False),
-    (("lunch", "Paneer tikka"), ("lunch", "Chicken tikka"), False),  # one word in common
+    (("snack", "Paneer tikka"), ("snack", "Chicken tikka"), False),  # one word in common
 ])
-def test_a_meal_is_the_same_slot_that_day_with_a_food_in_common(new, old, same):
+def test_a_snack_is_the_same_slot_that_day_with_a_food_in_common(new, old, same):
     assert _same(_meal(*new), _meal(*old)) is same
+
+
+@pytest.mark.parametrize("slot", ["breakfast", "lunch", "dinner"])
+def test_a_second_main_meal_that_day_matches_whatever_its_food(slot):
+    """D065 (a): "sorry, it was poha, not upma" shares no word and saved a second
+    breakfast (owner, 30 Nov 2026: a second main meal asks)."""
+    assert _same(_meal(slot, "Poha"), _meal(slot, "Upma"))
+    assert _same(_meal(slot, "Paneer tikka"), _meal(slot, "Chicken tikka"))
+    assert not _same(_meal(slot, "Poha"), _meal(slot, "Upma"), AT, AT - timedelta(days=1))
 
 
 def test_a_meals_day_is_the_persons_own():
