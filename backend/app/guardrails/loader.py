@@ -74,6 +74,9 @@ class Ingredient(_Model):
     aliases: list[str] = []
     allergens: list[Allergen] = []
     diet_conflicts: list[DietConflict] = []
+    # Often made with one of these, but not always ("vegetable oil": groundnut oil in
+    # India): a warning, never a block (DI-ALG-02, P6.2)
+    may_contain: list[Allergen] = []
 
 
 class ProfileTerms(_Model):
@@ -327,11 +330,11 @@ def _check_rules(rules: Rules, catalogue: Catalogue, file: str) -> list[str]:
             problems.append(f"{where}: id must start with 'DI-'")
         problems += _check_when(rule.when, {"diet", "allergen"}, condition_ids, where)
         for key, value in rule.block.items():
-            if key == "allergen":
+            if key in ("allergen", "may_contain"):
                 if value != "same":
-                    problems.append(f"{where}.block.allergen: must be 'same'")
+                    problems.append(f"{where}.block.{key}: must be 'same'")
                 if rule.when.allergen != "any":
-                    problems.append(f"{where}: block.allergen needs when.allergen: any")
+                    problems.append(f"{where}: block.{key} needs when.allergen: any")
             elif key == "diet_conflict":
                 for tag in _as_list(value):
                     if tag not in DietConflict.__members__.values():

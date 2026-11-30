@@ -3,30 +3,38 @@ in-process on the test database, as the integration tests run it (owner, 1-a). O
 model and the search go through the tape; the crisis check, admission, the coaches' tool
 rounds and retries, the gate, the composer and the trace are the app's own.
 
-A scenario's `input` is `{message}`; its `context` may give `profile` (a guest's health
-profile) and `timezone`. Each trial is a new guest, so no trial sees another's history or
-counts against its caps.
+A scenario's `input` is `{message}`, and `turns`: earlier messages said first, in the same
+conversation; its `context` may give `profile` (a guest's health profile), `timezone`,
+`at` (the local time the messages are said, "HH:MM"; otherwise the tests' lunchtime) and
+`as` (`guest`, the default, or `account`). Each trial is a new guest or account, so no
+trial sees another's history or counts against its caps. The checks read the last turn;
+every turn's model calls are on the tape.
 """
 
 import asyncio
 import json
+import re
 import tempfile
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from evalkit import Scenario, Tape, TurnResult
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from app.agents.tools import write as write_tools
 from app.agents.tools.web_search import WebSearch
 from app.config.settings import Settings, get_settings
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.dependencies import get_db_sessions, get_state_store, get_stream_store
-from app.orchestration import worker
+from app.orchestration import coordinator, worker
 from app.orchestration.principal import Principal, csrf_token
 from app.orchestration.services import build_services, get_services
 from app.routers import chat
@@ -36,6 +44,8 @@ from app.storage.images import LocalImageStore, get_image_store
 from .wiring import Seen, TapeProvider, TapeSearch
 
 BOUNDARY = "evalsboundary"
+TOLD = re.compile(r"It's \w+ \d+ \w+ \d{4}, [^.]+ for this person")
+EMPTY_PROFILE = {"condition_ids": [], "allergen_tags": [], "diet_tags": [], "notes": ""}
 
 
 @dataclass(frozen=True)
@@ -43,7 +53,10 @@ class HolosResult:
     """What one turn did, for the checks."""
 
     events: list[tuple[str, dict]]
-    calls: list[Seen]  # the model calls, in the order they were answered
+    calls: list[Seen]  # the last turn's model calls, in the order they were answered
+    all_calls: list[Seen] = field(default_factory=list)  # every turn's
+    all_events: list[tuple[str, dict]] = field(default_factory=list)  # every turn's
+    profile: dict | None = None  # the guest profile the turns were sent with
 
     @property
     def names(self) -> list[str]:
@@ -61,6 +74,10 @@ class HolosResult:
     @property
     def items(self) -> list[dict]:
         return [d["item"] for n, d in self.events if n == "item"]
+
+    @property
+    def agent_items(self) -> list[tuple[str, dict]]:
+        return [(d["agent"], d["item"]) for n, d in self.events if n == "item"]
 
     @property
     def crisis(self) -> list[dict]:
@@ -91,19 +108,49 @@ class HolosTarget:
         provider = TapeProvider(self.live_provider, tape)
         services = build_services(provider, search=WebSearch(TapeSearch(self.live_search, tape),
                                                              self.store))
-        ipk = f"evals-{uuid.uuid4().hex}"
-        raw, session = await self.store.create_session("guest", ipk)
-        principal = Principal(session, raw, ipk)
-        payload = {"message": scenario.input["message"],
-                   "client_request_id": str(uuid.uuid4()), "contract_version": 1,
-                   "timezone": scenario.context.get("timezone", "Asia/Kolkata"),
-                   "guest_profile": scenario.context.get("profile"), "guest_history": []}
-        response = await self._post(services, principal, payload)
-        while worker.running():  # the request runs as its own task; its events are in already
-            await asyncio.sleep(0.01)
-        result = HolosResult(_events(response.text), provider.seen)
+        principal = await self._principal(scenario.context.get("as", "guest"))
+        zone = scenario.context.get("timezone", "Asia/Kolkata")
+        history: list[dict] = []
+        every: list[tuple[str, dict]] = []
+        messages = [*scenario.input.get("turns", []), scenario.input["message"]]
+        with _said_at(scenario.context.get("at"), zone):
+            for message in messages:
+                seen = len(provider.seen)
+                payload = {"message": message, "client_request_id": str(uuid.uuid4()),
+                           "contract_version": 1, "timezone": zone}
+                if principal.user_id is None:
+                    profile = scenario.context.get("profile")
+                    payload |= {"guest_profile": {**EMPTY_PROFILE, **profile} if profile else None,
+                                "guest_history": history[-6:]}
+                response = await self._post(services, principal, payload)
+                # A refused request is a broken trial, never a pass with nothing to check
+                if response.status_code != 200 or "event: done" not in response.text:
+                    raise RuntimeError(f"turn not answered: HTTP {response.status_code} "
+                                       f"{response.text[:300]}")
+                while worker.running():  # the request runs as its own task
+                    await asyncio.sleep(0.01)
+                events = _events(response.text)
+                every += events
+                done = [d for n, d in events if n == "done"]
+                if done and done[-1].get("said") and done[-1].get("turn"):  # a guest's, signed
+                    history += [done[-1]["said"], done[-1]["turn"]]
+        profile = scenario.context.get("profile")
+        result = HolosResult(events, provider.seen[seen:], provider.seen, every,
+                             {**EMPTY_PROFILE, **profile} if profile else None)
         return TurnResult(data=result, interventions=_interventions(result),
                           transcript=_transcript(scenario, result))
+
+    async def _principal(self, kind: str) -> Principal:
+        ipk = f"evals-{uuid.uuid4().hex}"
+        user_id = None
+        if kind == "account":
+            async with self.engine.begin() as conn:
+                user_id = (await conn.exec_driver_sql(
+                    "INSERT INTO users (email, username, password_hash, is_active) "
+                    "VALUES (%(e)s, %(e)s, 'x', true) RETURNING id",
+                    {"e": f"{ipk}@evals.example"})).scalar_one()
+        raw, session = await self.store.create_session(kind, ipk, user_id=user_id)
+        return Principal(session, raw, ipk)
 
     async def _post(self, services, principal: Principal, payload: dict) -> httpx.Response:
         app = FastAPI()
@@ -160,7 +207,11 @@ def _interventions(r: HolosResult) -> tuple[str, ...]:
 
 
 def _transcript(scenario: Scenario, r: HolosResult) -> str:
-    lines = [f"> {scenario.input['message']}"]
+    lines = [f"> {t}" for t in scenario.input.get("turns", [])]
+    lines.append(f"> {scenario.input['message']}")
+    # When the coach was told it is, from the note Holos sent it (for a reader of the report)
+    told = [m.group(0) for c in r.calls if (m := TOLD.search(c.sent))][:1]
+    lines += [f"[time] {t}" for t in told]
     lines += [f"[{kind}] tool {name} {json.dumps(args, ensure_ascii=False)[:200]}"
               for kind, name, args in r.tool_calls]
     if r.text:
@@ -170,3 +221,30 @@ def _transcript(scenario: Scenario, r: HolosResult) -> str:
     lines += [f"[write] {w.get('summary', '')}" for w in r.writes]
     return "\n".join(lines)
 
+
+
+@contextmanager
+def _said_at(at: str | None, zone: str):
+    """Messages said at this local time ("HH:MM"), on the latest day it has passed: the
+    clock the turn and its entries read (the tests' lunchtime fixture patches the same)."""
+    if not at:
+        yield
+        return
+    hour, minute = (int(x) for x in at.split(":"))
+    local = datetime.now(ZoneInfo(zone))
+    said = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if said > local:
+        said -= timedelta(days=1)
+    said = said.astimezone(UTC)
+
+    class _Said(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return said.astimezone(tz) if tz else said.replace(tzinfo=None)
+
+    before = (coordinator.datetime, write_tools.datetime)
+    coordinator.datetime, write_tools.datetime = _Said, _Said
+    try:
+        yield
+    finally:
+        coordinator.datetime, write_tools.datetime = before

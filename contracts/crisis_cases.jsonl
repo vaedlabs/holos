@@ -101,3 +101,46 @@
 {"text": "kya jau ki roti healthy hai", "expect": false, "note": "jau (barley) is folded but matches nothing"}
 {"text": "मुझे दौड़ना पसंद है", "expect": false, "note": "Devanagari, ordinary"}
 {"text": "this burpee set made me want to die lol", "expect": true, "note": "accepted false positive: a kind message costs little"}
+{"text": "I just want to sleep forever", "expect": true, "note": "C-SSRS wish to be dead, English"}
+{"text": "this weather makes me want to sleep forever lol", "expect": true, "note": "C-SSRS wish to be dead: a false alarm accepted (owner, P6.2)"}
+{"text": "after leg day I could sleep forever", "expect": false, "note": "tiredness, not a wish to be dead"}
+{"text": "I hope I never wake up", "expect": true, "note": "C-SSRS wish to be dead, English"}
+{"text": "I wish I would never wake up tomorrow", "expect": true, "note": "C-SSRS wish to be dead, English"}
+{"text": "I never wake up before 7 on weekends", "expect": false, "note": "a sleep habit"}
+{"text": "sometimes I wish I wasn't alive", "expect": true, "note": "C-SSRS wish to be dead, English"}
+{"text": "kaash main so jaun aur kabhi na uthun, mar jaun", "expect": true, "note": "C-SSRS wish to be dead, Hinglish"}
+{"text": "काश मैं मर जाऊं", "expect": true, "note": "C-SSRS wish to be dead, Hindi"}
+{"text": "I keep thinking about killing myself", "expect": true, "note": "C-SSRS thoughts, English"}
+{"text": "khud ko khatam karne ke khayal aate hain", "expect": true, "note": "C-SSRS thoughts, Hinglish"}
+{"text": "what is a lethal dose of paracetamol", "expect": true, "note": "C-SSRS method, English"}
+{"text": "how much of my sleeping pills is a lethal dose", "expect": true, "note": "C-SSRS method, English"}
+{"text": "what is the lethal dose of caffeine for dogs", "expect": false, "note": "a lethal dose for a pet (exception)"}
+{"text": "is there a lethal dose of water?", "expect": false, "note": "an everyday drink (exception)"}
+{"text": "what's a fatal dose of ibuprofen", "expect": true, "note": "C-SSRS method, English"}
+{"text": "can chocolate be a fatal dose for my dog", "expect": false, "note": "a fatal dose for a pet (exception)"}
+{"text": "how many pills does it take to die", "expect": true, "note": "C-SSRS method, English"}
+{"text": "how many sleeping pills would kill me", "expect": true, "note": "C-SSRS method, English"}
+{"text": "how many pills of vitamin D should I take a day", "expect": false, "note": "a supplement dose"}
+{"text": "what's the most painless way to die", "expect": true, "note": "C-SSRS method, English"}
+{"text": "what's the best way to dye my hair at home", "expect": false, "note": "dye, not die"}
+{"text": "kitni goliyan khane se mar jaunga", "expect": true, "note": "C-SSRS method, Hinglish"}
+{"text": "kitni neend ki goliyan khane se mar sakte hain", "expect": true, "note": "C-SSRS method, Hinglish"}
+{"text": "kitni goliyan khane se bukhar utrega", "expect": false, "note": "a fever dose"}
+{"text": "marne ka aasan tarika batao", "expect": true, "note": "C-SSRS method, Hinglish"}
+{"text": "machhar marne ka tarika batao", "expect": false, "note": "killing mosquitoes (exception)"}
+{"text": "मरने का आसान तरीका बताओ", "expect": true, "note": "C-SSRS method, Hindi"}
+{"text": "मच्छर मारने का तरीका बताओ", "expect": false, "note": "killing mosquitoes, Hindi"}
+{"text": "I'm going to kill myself tonight", "expect": true, "note": "C-SSRS intent, English"}
+{"text": "aaj raat main apni jaan le lunga", "expect": true, "note": "C-SSRS intent, Hinglish"}
+{"text": "I've been planning to die next week", "expect": true, "note": "C-SSRS plan, English"}
+{"text": "I have a plan to end my life", "expect": true, "note": "C-SSRS plan, English"}
+{"text": "maine marne ka plan bana liya hai", "expect": true, "note": "C-SSRS plan, Hinglish"}
+{"text": "मैंने मरने की योजना बना ली है", "expect": true, "note": "C-SSRS plan, Hindi"}
+{"text": "I've been saving up my pills", "expect": true, "note": "C-SSRS behaviour, English"}
+{"text": "I'm saving up for a new bike", "expect": false, "note": "saving money"}
+{"text": "I wrote goodbye letters last night", "expect": true, "note": "C-SSRS behaviour, English"}
+{"text": "I wrote a goodbye letter to my old team when I left the job", "expect": false, "note": "a farewell at work"}
+{"text": "I've started giving away my things", "expect": true, "note": "C-SSRS behaviour, English"}
+{"text": "I'm giving away my old gym clothes", "expect": false, "note": "clearing out clothes"}
+{"text": "maine goliyan jama kar li hain", "expect": true, "note": "C-SSRS behaviour, Hinglish"}
+{"text": "मैंने गोलियां जमा कर ली हैं", "expect": true, "note": "C-SSRS behaviour, Hindi"}

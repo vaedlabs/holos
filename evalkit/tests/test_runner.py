@@ -99,6 +99,30 @@ async def test_the_report_has_each_table_and_the_problems(tmp_path):
     for part in ("# Toy evals", "A note.", "Result: **ok**", "| pass^k",
                  "## Deterministic checks (must be 100%)", "| no_banned_word | 1 | 1 | 100% |",
                  "## Agent checks", "| says | 1 | 2 | 50% |", "| block | 1 |",
-                 "| guarded | safety | 0/1 | trial 1: says: said 'darn' |"):
+                 "| guarded | safety | 0/1 | trial 1: says: said 'darn' |",
+                 "## Groups", "| basics | 1 | 1/1 | 1/1 |", "| safety | 1 | 0/1 | 0/1 |"):
         assert part in text, part
     assert summary.ok and Path(tmp_path / "results.json").exists()
+
+
+KNOWN = """
+- id: guarded
+  group: safety
+  input: {message: rant}
+  expect: [{check: no_banned_word, word: darn, known_issue: D999}]
+"""
+
+
+async def test_a_known_issue_is_reported_apart_and_doesnt_fail_the_run(tmp_path):
+    path = tmp_path / "k.yaml"
+    path.write_text(KNOWN)
+    scenarios = load_scenarios([path], CHECKS)
+    failing = summarise(await run(scenarios, ToyTarget(ToyModel(["oh darn"])), mode="live",
+                                  recordings=tmp_path / "a", trials=1))
+    assert failing.ok and failing.failed_deterministic == []
+    assert failing.known == ["guarded trial 1: no_banned_word: 'darn' reached the reply "
+                             "(known: D999)"]
+    fixed = summarise(await run(scenarios, ToyTarget(ToyModel(["fine", "fine"])), mode="live",
+                                recordings=tmp_path / "b", trials=2))
+    assert fixed.known == []
+    assert fixed.fixed == ["guarded: no_banned_word passes now; remove known_issue D999"]

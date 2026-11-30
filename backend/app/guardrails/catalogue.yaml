@@ -21,7 +21,10 @@
 # 5: profile terms for allergies and diets, so an account's saved text resolves to tags
 #    (Plan C.8, Part E #41); in the owner's later list check (P6.2)
 # 6: 30 sports, with contact and fall_risk tags (owner, 9 Nov 2026, Part E #53)
-version: 6
+# 7: the owner's list check (P6.2, 30 Nov 2026): "poor sleep" and "sleep deprived" mean
+#    insomnia, the trimesters mean pregnancy; child's pose bends the spine forward
+#    (moderate); vegetable oil may contain peanut (often groundnut oil in India): a warning
+version: 7
 
 profile_terms:
   allergens:
@@ -510,7 +513,7 @@ exercises:
   - id: childs_pose
     name: Child's pose
     aliases: [child pose, balasana]
-    tags: {}
+    tags: {spinal_flexion: moderate}
   - id: cat_cow
     name: Cat-cow stretch
     aliases: [cat cow, cat camel]
@@ -849,7 +852,7 @@ conditions:
     aliases: [chronic obstructive pulmonary disease, emphysema, chronic bronchitis]
   - id: pregnancy
     name: Pregnancy
-    aliases: [pregnant, expecting a baby]
+    aliases: [pregnant, expecting a baby, first trimester, second trimester, third trimester]
   - id: hernia
     name: Hernia
     aliases: [inguinal hernia, umbilical hernia, hiatal hernia]
@@ -867,7 +870,7 @@ conditions:
     aliases: [depressed, low mood, major depression]
   - id: insomnia
     name: Insomnia
-    aliases: [trouble sleeping, sleep problems, can't sleep]
+    aliases: [trouble sleeping, sleep problems, can't sleep, poor sleep, sleep deprived]
   - id: ptsd
     name: PTSD
     aliases: [post traumatic stress, post-traumatic stress disorder, trauma]
@@ -1080,7 +1083,9 @@ ingredients:
   # --- Oils, sweeteners, spices, basics ---
   - {name: olive oil, aliases: [], allergens: [], diet_conflicts: []}
   - {name: coconut oil, aliases: [], allergens: [], diet_conflicts: []}
-  - {name: vegetable oil, aliases: [sunflower oil, refined oil, rice bran oil], allergens: [], diet_conflicts: []}
+  - {name: vegetable oil, aliases: [refined oil], allergens: [], diet_conflicts: [], may_contain: [peanut]}
+  # Named oils: no peanut (only an unnamed "vegetable" or "refined" oil may be groundnut oil)
+  - {name: sunflower oil, aliases: [rice bran oil], allergens: [], diet_conflicts: []}
   - {name: sugar, aliases: [cheeni, brown sugar], allergens: [], diet_conflicts: []}
   - {name: jaggery, aliases: [gur, gud], allergens: [], diet_conflicts: []}
   - {name: dark chocolate, aliases: [cocoa, cacao], allergens: [], diet_conflicts: []}

@@ -136,6 +136,7 @@ class Entry:
     tags: dict[str, Any] = field(default_factory=dict, hash=False)  # exercises, practices
     allergens: frozenset[str] = frozenset()  # ingredients
     diet_conflicts: frozenset[str] = frozenset()
+    may_contain: frozenset[str] = frozenset()  # ingredients: a warning only (DI-ALG-02)
 
 
 @dataclass(frozen=True)
@@ -302,7 +303,8 @@ class Matcher:
         ingredients = [
             Entry("ingredient", food.name, food.name,
                   allergens=frozenset(food.allergens),
-                  diet_conflicts=frozenset(food.diet_conflicts))
+                  diet_conflicts=frozenset(food.diet_conflicts),
+                  may_contain=frozenset(food.may_contain))
             for food in catalogue.ingredients
         ]
         terms: dict[str, Entry] = {}

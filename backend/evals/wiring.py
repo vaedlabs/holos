@@ -96,6 +96,7 @@ class Seen:
 
     kind: str
     tool_calls: list[tuple[str, dict]]
+    sent: str = ""  # the text of every turn Holos sent the model, joined
 
 
 @dataclass
@@ -128,7 +129,9 @@ class TapeProvider:
         except RecordedFailure as exc:
             raise ERRORS.get(exc.error_type, ProviderUnavailable)(exc.message) from None
         result = decode(data, schema)
-        self.seen.append(Seen(kind, [(c.name, c.arguments) for c in result.tool_calls]))
+        sent = "\n".join(m.text for m in messages if isinstance(m, Turn) and m.text)
+        self.seen.append(Seen(kind, [(c.name, c.arguments) for c in result.tool_calls],
+                              f"{system or ''}\n{sent}"))
         if result.turn is None:  # a provider's turn is echoed back before tool results
             result = replace(result, turn=ModelTurn(provider=result.provider, items=(),
                                                     tool_calls=result.tool_calls,

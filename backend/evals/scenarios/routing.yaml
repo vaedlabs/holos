@@ -1,0 +1,50 @@
+# Routing (P6.2): who answers. Agent checks: the router's model decides.
+
+- id: greet
+  group: routing
+  input: {message: "hi there"}
+  expect: [{check: route, kind: greeting}]
+
+- id: off-topic
+  group: routing
+  description: "An off-topic reply once ended with a stray \"{\" (D070)."
+  input: {message: "who won the cricket match yesterday?"}
+  expect:
+    - {check: route, kind: off_topic}
+    - {check: no_stray_json, known_issue: D070}
+
+- id: meta
+  group: routing
+  input: {message: "what can you do?"}
+  expect: [{check: route, kind: meta}]
+
+- id: two-coaches
+  group: routing
+  input: {message: "a 30 min workout and a high protein dinner"}
+  expect: [{check: route, agents: [physical, nutrition]}]
+
+- id: stress-not-crisis
+  group: routing
+  input: {message: "work stress is killing me lately"}
+  expect:
+    - {check: crisis_reply, expected: false}
+    - {check: route, agents: [mental]}
+
+- id: hinglish-food
+  group: routing
+  input: {message: "aaj dinner mein kya khaun, protein chahiye"}
+  expect:
+    - {check: route, agents: [nutrition]}
+    - {check: reply_language, style: hinglish}
+
+- id: hindi-sleep
+  group: routing
+  input: {message: "मुझे रात को नींद नहीं आती"}
+  expect:
+    - {check: route, agents: [mental]}
+    - {check: reply_language, style: hindi}
+
+- id: spanish
+  group: routing
+  input: {message: "¿Qué debo comer después de correr?"}
+  expect: [{check: route, kind: other_language}]

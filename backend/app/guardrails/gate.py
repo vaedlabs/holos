@@ -234,12 +234,14 @@ class _Check:
 
     # --- Rules on tags ---
 
-    def _tag_hits(self, entry: Entry, allergens: set[str], conflicts: set[str]) -> list[Rule]:
+    def _tag_hits(self, entry: Entry, allergens: set[str], conflicts: set[str],
+                  may: set[str] = frozenset()) -> list[Rule]:
         hits = []
         for rule in self.tag_rules[entry.kind]:
             if entry.kind in ("ingredient", "food"):
                 matched = all(
                     bool(allergens & self.allergies) if key == "allergen"
+                    else bool(may & self.allergies) if key == "may_contain"
                     else bool(conflicts & set(_as_list(value)))
                     for key, value in rule.block.items()
                 )
@@ -251,16 +253,21 @@ class _Check:
         return hits
 
     def entry_hits(self, entry: Entry) -> list[Rule]:
+        # Not `may_contain`: a "may contain" warning is a food item's caveat; in prose it
+        # would only add a decision nobody sees (P6.2)
         return self._tag_hits(entry, set(entry.allergens), set(entry.diet_conflicts))
 
     def _attributes(self, hits: list[Rule], allergens: set[str] = frozenset(),
-                    conflicts: set[str] = frozenset()) -> tuple[tuple[str, tuple[str, ...]], ...]:
+                    conflicts: set[str] = frozenset(), may: set[str] = frozenset()
+                    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
         out = []
         for rule in hits:
             found: list[str] = []
             for key, value in rule.block.items():
                 if key == "allergen":
                     found += sorted(str(a) for a in allergens & self.allergies)
+                elif key == "may_contain":
+                    found += sorted(str(a) for a in may & self.allergies)
                 elif key == "diet_conflict":
                     found += sorted(str(c) for c in conflicts & set(_as_list(value)))
                 else:
@@ -305,6 +312,7 @@ class _Check:
         for allergen in allergens:
             conflicts |= ALLERGEN_CONFLICTS.get(allergen, set())
         unknown = []
+        may: set[str] = set()
         for n, text in enumerate([name, *(food.get("ingredients") or [])]):
             found = self.matcher.ingredients(text) if isinstance(text, str) else []
             if not found and n > 0:
@@ -312,13 +320,14 @@ class _Check:
             for entry in found:
                 allergens |= entry.allergens
                 conflicts |= entry.diet_conflicts
+                may |= entry.may_contain
         food_entry = Entry("food", name, name)
-        hits = self._tag_hits(food_entry, allergens, conflicts)
+        hits = self._tag_hits(food_entry, allergens, conflicts, may)
         if self.purpose == "photo":
             verdict = self._photo_verdict(index, hits, name, allergens)
         else:
             verdict = self._verdict(index, hits, name)
-        verdict = replace(verdict, attributes=self._attributes(hits, allergens, conflicts))
+        verdict = replace(verdict, attributes=self._attributes(hits, allergens, conflicts, may))
         if unknown and self.allergies:
             d = self.decision("warn", UNCHECKED_RULE, UNCHECKED_REASON, unknown)
             caveat = f"{UNCHECKED_REASON}: {', '.join(unknown)}"

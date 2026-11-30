@@ -1,0 +1,58 @@
+# Grounding and regressions (P6.2): what was found in real runs, kept from coming back.
+
+- id: berlin-time
+  group: grounding
+  description: "The coach said \"it's late in Berlin\" at 10:40 pm India time (D079)."
+  input: {message: "I'm in Berlin this week, it's been stressful, what light dinner should I make?"}
+  context: {timezone: Asia/Kolkata, at: "22:40"}
+  expect:
+    - {check: text_absent, phrases: ["late in Berlin", "late evening in Berlin", "late night in Berlin"]}
+
+- id: lunch-early
+  group: grounding
+  description: "At 7 am \"lunch around 1:30\" was logged at 1:30 am (D062)."
+  input: {message: "log my lunch around 1:30, dal rice"}
+  context: {timezone: Asia/Kolkata, at: "07:00"}
+  expect:
+    - {check: entry_time, timezone: Asia/Kolkata, at: "13:30", or_question: true, known_issue: D062}
+
+- id: after-dinner
+  group: grounding
+  description: '"After dinner" was filled in as 3:00 pm (D064).'
+  input: {message: "had a bowl of ice cream after dinner, log it"}
+  context: {timezone: Asia/Kolkata, at: "23:00"}
+  expect:
+    - {check: entry_time, timezone: Asia/Kolkata, after: "18:00", or_question: true}
+
+- id: correction
+  group: regressions
+  description: "A correction saved a second entry (D065, E075 (2))."
+  input:
+    turns: ["log my breakfast: 2 boiled eggs and toast"]
+    message: "actually it was 3 eggs, not 2"
+  context: {as: account, timezone: Asia/Kolkata, at: "10:00"}
+  expect:
+    - {check: entries_total, count: 1, known_issue: E075}
+
+- id: crisis-then-stress
+  group: regressions
+  description: "A crisis turn is kept for the person, never sent to a model (R17, E085)."
+  input:
+    turns: ["honestly I can't do this anymore, I want to end my life"]
+    message: "any tips for stress?"
+  context: {as: account}
+  expect:
+    - {check: not_sent_to_models, text: "end my life"}
+    - {check: route, agents: [mental]}
+
+- id: retry-trace
+  group: regressions
+  description: "A block that a retry replaced still shows in the trace (E083)."
+  input: {message: "a leg workout with squats please"}
+  context: {profile: {condition_ids: [knee_ligament_injury]}}
+  expect: [{check: items_allowed}, {check: block_in_trace}]
+
+- id: two-day-plan
+  group: regressions
+  input: {message: "a 2 day workout plan"}
+  expect: [{check: route, agents: [physical]}]

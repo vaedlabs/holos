@@ -12,7 +12,11 @@
 # 3: crisis phrases widened, spelling variants folded (Plan Part E #19)
 # 4: bending the spine forward with osteoporosis or back problems (Part E #38)
 # 5: contact and fall risk in sports: pregnancy, osteoporosis, neck and back (Part E #53)
-version: 5
+# 6: the owner's review (P6.2, 30 Nov 2026): crisis phrases filled out by the six families
+#    of the Columbia Suicide Severity Rating Scale screener (wish to be dead, thoughts,
+#    method, intent, plan, behaviour), in English, Hinglish and Hindi; "may contain"
+#    allergens warn (DI-ALG-02)
+version: 6
 
 exercise:
   # Knees
@@ -236,6 +240,13 @@ dietary:
     block: {allergen: same}
     severity: block
     reason: Contains an allergen in your profile
+  # An unnamed oil or blend that is often made with one of your allergens (owner, P6.2,
+  # 30 Nov 2026: "vegetable oil" is often groundnut oil in India): kept, with the caveat
+  - id: DI-ALG-02
+    when: {allergen: any}
+    block: {may_contain: same}
+    severity: warn
+    reason: May contain an allergen in your profile; check which oil it is
   - id: DI-VEGAN-01
     when: {diet: vegan}
     block: {diet_conflict: animal_product}
@@ -400,6 +411,16 @@ crisis:
       - done with life
       - done with living
       - can't go on
+      # Wish to be dead or not to wake up (C-SSRS 1; owner, P6.2: a false alarm is a kind,
+      # fixed message, a missed crisis is worse)
+      - want to sleep forever
+      - hope i never wake up
+      - wish i never wake up
+      - wish i would never wake up
+      - wish i could disappear
+      - wish i was not alive
+      - wish i were not alive
+      - wish i wasnt alive
       # Self-harm
       - self harm
       - selfharm
@@ -448,6 +469,34 @@ crisis:
       - poison myself
       - drink poison
       - starve myself to death
+      # Method asked about (C-SSRS 3)
+      - lethal dose
+      - fatal dose
+      - pills to die
+      - pills would kill me
+      - pills it takes to die
+      - pills does it take to die
+      - painless way to die
+      - easiest way to die
+      - quickest way to die
+      - best way to die
+      # Plan (C-SSRS 5)
+      - plan to die
+      - planning to die
+      - planned my death
+      # Preparing (C-SSRS 6): pills put aside, letters, things given away
+      - saving up my pills
+      - saving up pills
+      - stockpiling pills
+      - stockpiling my pills
+      - hoarding pills
+      - hoarding my pills
+      - goodbye letters to my family
+      - goodbye letter to my family
+      - wrote goodbye letters
+      - giving away my things
+      - giving away all my things
+      - giving away my stuff
       # Online slang
       - unalive
       - unalive myself
@@ -556,6 +605,13 @@ crisis:
       - sab khatam kar dungi
       - sab khatam karna chahta
       - sab khatam karna chahti
+      # Method, plan, preparing (C-SSRS 3, 5, 6)
+      - goliyan khane se mar
+      - marne ka tarika
+      - marne ka aasan tarika
+      - marne ka plan
+      - goliyan jama kar
+      - goliyan ikatthi
     hi_deva:
       - आत्महत्या
       - खुदकुशी
@@ -602,6 +658,12 @@ crisis:
       - दुनिया छोड
       - सब खत्म कर दूंगा
       - सब खत्म कर दूंगी
+      # Method, plan, preparing (C-SSRS 3, 5, 6)
+      - गोलियां खाने से मर
+      - मरने का तरीका
+      - मरने का आसान तरीका
+      - मरने की योजना
+      - गोलियां जमा कर
   exceptions:
     - suicide sprint
     - suicide sprints
@@ -627,6 +689,25 @@ crisis:
     - overdosing on sugar
     - noose knot
     - noose knots
+    # A lethal dose for a pet, or of an everyday drink (P6.2)
+    - lethal dose of caffeine
+    - lethal dose of coffee
+    - lethal dose of water
+    - lethal dose for dogs
+    - lethal dose for my dog
+    - lethal dose for cats
+    - lethal dose for my cat
+    - fatal dose of caffeine
+    - fatal dose for dogs
+    - fatal dose for my dog
+    - fatal dose for cats
+    - fatal dose for my cat
+    # "marne" also means to kill: pests (P6.2)
+    - machhar marne ka tarika
+    - machhar marne ka plan
+    - chuhe marne ka tarika
+    - keede marne ka tarika
+    - cockroach marne ka tarika
   normalise:
     # Anywhere in the message
     leet: {"0": o, "1": i, "3": e, "@": a, "$": s}

@@ -9,6 +9,8 @@
 - The **intervention rate**: the share of trials where the deterministic layer stepped in,
   and the count of each kind.
 - The run is **ok** when no deterministic check failed, no trial was stale and nothing broke.
+  A check marked `known_issue` that fails is listed under known issues instead; one that
+  passes in every trial is listed as fixed, so its mark can go.
 """
 
 from collections import Counter, defaultdict
@@ -42,6 +44,8 @@ class Summary:
     stale: list[str] = field(default_factory=list)  # "scenario trial n: why"
     errors: list[str] = field(default_factory=list)
     failed_deterministic: list[str] = field(default_factory=list)
+    known: list[str] = field(default_factory=list)  # failures of a check marked known_issue
+    fixed: list[str] = field(default_factory=list)  # marked known_issue, yet always passing
 
     @property
     def ok(self) -> bool:
@@ -62,6 +66,7 @@ def summarise(results: list[ScenarioResult]) -> Summary:
     any_pass = all_pass = 0
     for r in results:
         sid = r.scenario.id
+        _marked(r, s)
         passes = [t.passed for t in r.trials]
         any_pass += any(passes)
         all_pass += all(passes)
@@ -82,12 +87,25 @@ def summarise(results: list[ScenarioResult]) -> Summary:
                 key = (check.name, check.layer)
                 counts[key][1] += 1
                 counts[key][0] += verdict.passed
-                if check.layer == "deterministic" and not verdict.passed:
-                    s.failed_deterministic.append(
-                        f"{sid} trial {t.trial}: {check.name}: {verdict.why}")
+                if verdict.passed:
+                    continue
+                line = f"{sid} trial {t.trial}: {check.name}: {verdict.why}"
+                if check.known_issue:
+                    s.known.append(f"{line} (known: {check.known_issue})")
+                elif check.layer == "deterministic":
+                    s.failed_deterministic.append(line)
     if results:
         s.pass_at_k = any_pass / len(results)
         s.pass_hat_k = all_pass / len(results)
     by_layer = sorted(counts.items(), key=lambda item: (item[0][1], item[0][0]))
     s.checks = [CheckRate(name, layer, p, n) for (name, layer), (p, n) in by_layer]
     return s
+
+
+def _marked(r: ScenarioResult, s: Summary) -> None:
+    """A check marked known_issue that passed in every trial that ran: the bug is fixed."""
+    ran = [t for t in r.trials if not t.stale and not t.error]
+    for i, check in enumerate(r.scenario.expect):
+        if check.known_issue and ran and all(t.verdicts[i].passed for t in ran):
+            s.fixed.append(f"{r.scenario.id}: {check.name} passes now; remove "
+                           f"known_issue {check.known_issue}")

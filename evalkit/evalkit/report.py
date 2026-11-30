@@ -33,6 +33,7 @@ def markdown(results: list[ScenarioResult], s: Summary, *, title: str, mode: str
             f"| Variation (pass@k − pass^k) | {_pct(s.variation)} |",
             f"| Trials where the deterministic layer stepped in | {_pct(s.intervention_rate)} |",
             f"| Stale trials (record again) | {len(s.stale)} |",
+            f"| Known issues failing (recorded bugs) | {len(s.known)} |",
             f"| Broken trials | {len(s.errors)} |", ""]
     for layer, heading in (("deterministic", "Deterministic checks (must be 100%)"),
                            ("agent", "Agent checks (a rate over trials)")):
@@ -51,6 +52,14 @@ def markdown(results: list[ScenarioResult], s: Summary, *, title: str, mode: str
     else:
         out.append("None.")
     out.append("")
+    out += ["## Groups", "", "| Group | Scenarios | Trials passed | Passed every time |",
+            "| --- | --- | --- | --- |"]
+    for group, rows in _by_group(results).items():
+        trials = [t.passed for r in rows for t in r.trials]
+        every = sum(all(t.passed for t in r.trials) for r in rows)
+        out.append(f"| {group} | {len(rows)} | {sum(trials)}/{len(trials)} | "
+                   f"{every}/{len(rows)} |")
+    out.append("")
     out += ["## Scenarios", "", "| Scenario | Group | Trials passed | Notes |",
             "| --- | --- | --- | --- |"]
     for r in results:
@@ -61,6 +70,9 @@ def markdown(results: list[ScenarioResult], s: Summary, *, title: str, mode: str
     problems = [*s.failed_deterministic, *s.stale, *s.errors]
     if problems:
         out += ["## Problems", ""] + [f"- {p}" for p in problems] + [""]
+    if s.known or s.fixed:
+        out += ["## Known issues", ""] + [f"- {k}" for k in s.known]
+        out += [f"- Fixed? {f}" for f in s.fixed] + [""]
     return "\n".join(out)
 
 
@@ -69,6 +81,7 @@ def as_json(results: list[ScenarioResult], s: Summary) -> dict:
         "ok": s.ok, "scenarios": s.scenarios, "trials": s.trials,
         "pass_at_k": s.pass_at_k, "pass_hat_k": s.pass_hat_k, "varies": s.varies,
         "intervention_rate": s.intervention_rate, "interventions": dict(s.interventions),
+        "known": s.known, "fixed": s.fixed,
         "checks": [{"name": c.name, "layer": c.layer, "passed": c.passed, "total": c.total}
                    for c in s.checks],
         "results": [{"id": r.scenario.id, "group": r.scenario.group, "trials": [
@@ -76,9 +89,17 @@ def as_json(results: list[ScenarioResult], s: Summary) -> dict:
              "interventions": list(t.interventions), "changed": t.changed,
              "transcript": t.transcript,
              "checks": [{"check": c.name, "layer": c.layer, "passed": v.passed, "why": v.why}
-                        for c, v in zip(r.scenario.expect, t.verdicts, strict=False)]}
+                        for c, v in zip(r.scenario.expect, t.verdicts, strict=False)],
+             "known_issues": [c.known_issue for c in r.scenario.expect]}
             for t in r.trials]} for r in results],
     }
+
+
+def _by_group(results: list[ScenarioResult]) -> dict[str, list[ScenarioResult]]:
+    out: dict[str, list[ScenarioResult]] = {}
+    for r in results:
+        out.setdefault(r.scenario.group, []).append(r)
+    return out
 
 
 def _notes(r: ScenarioResult) -> str:

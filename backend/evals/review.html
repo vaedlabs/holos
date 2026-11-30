@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holos eval review</title>
+<style>
+  :root { --bg:#fafaf8; --fg:#1d1d1b; --muted:#6b6b66; --line:#e2e1dc; --card:#fff;
+          --pass:#1f7a4d; --fail:#b3261e; --known:#8a6100; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161615; --fg:#ecebe6; --muted:#a3a29c; --line:#2f2e2b; --card:#1f1e1c;
+            --pass:#5cc493; --fail:#ff8a80; --known:#e0b44c; }
+  }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line);
+           padding:12px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:17px; margin:0 12px 0 0; }
+  main { max-width:900px; margin:0 auto; padding:16px; }
+  select, button, textarea { font:inherit; color:inherit; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
+          padding:14px; margin:0 0 14px; }
+  .meta { color:var(--muted); font-size:13px; }
+  pre { white-space:pre-wrap; word-break:break-word; background:var(--bg); padding:10px;
+        border:1px solid var(--line); border-radius:8px; font-size:13.5px; margin:10px 0; }
+  .checks { list-style:none; padding:0; margin:8px 0; font-size:13.5px; }
+  .ok { color:var(--pass); } .no { color:var(--fail); } .kn { color:var(--known); }
+  .row { display:flex; gap:8px; align-items:flex-start; flex-wrap:wrap; }
+  textarea { flex:1; min-width:220px; min-height:38px; border:1px solid var(--line);
+             border-radius:8px; background:var(--bg); padding:6px; }
+  button { border:1px solid var(--line); border-radius:8px; background:var(--bg);
+           padding:6px 14px; cursor:pointer; }
+  button.pass.on { background:var(--pass); color:#fff; }
+  button.fail.on { background:var(--fail); color:#fff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Holos eval review</h1>
+  <label>Show
+    <select id="show">
+      <option value="todo">Not labelled</option>
+      <option value="all">All</option>
+      <option value="fail">Labelled fail</option>
+      <option value="checks">A check failed</option>
+    </select>
+  </label>
+  <span id="count" class="meta"></span>
+</header>
+<main id="list"></main>
+<script>
+  let all = [];
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  async function load() {
+    all = await (await fetch('/trials')).json();
+    draw();
+  }
+
+  function shown(t) {
+    const v = document.getElementById('show').value;
+    if (v === 'todo') return !t.label;
+    if (v === 'fail') return t.label && t.label.label === 'fail';
+    if (v === 'checks') return t.checks.some((c) => !c.passed);
+    return true;
+  }
+
+  function header(t) {
+    const parts = [t.group, t.scenario, `trial ${t.trial}`];
+    if (t.stale) parts.push('stale');
+    if (t.error) parts.push('broke');
+    if (t.interventions.length) parts.push(`stepped in: ${t.interventions.join(', ')}`);
+    return parts.join(' · ');
+  }
+
+  function checkLine(t, c, i) {
+    const known = (t.known_issues || [])[i];
+    const cls = c.passed ? 'ok' : (known ? 'kn' : 'no');
+    const why = c.why ? `: ${c.why}` : '';
+    const mark = known ? ` [known ${known}]` : '';
+    return el('li', cls, `${c.passed ? '✓' : '✗'} ${c.check} (${c.layer})${why}${mark}`);
+  }
+
+  function labelButton(t, name, note, err) {
+    const on = t.label && t.label.label === name ? ' on' : '';
+    const b = el('button', name + on, name === 'pass' ? 'Pass' : 'Fail');
+    b.onclick = async () => {
+      const body = { scenario: t.scenario, trial: t.trial, label: name, note: note.value };
+      const r = await fetch('/label', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) { t.label = await r.json(); draw(); } else { err.textContent = (await r.json()).error; }
+    };
+    return b;
+  }
+
+  function draw() {
+    const list = document.getElementById('list');
+    list.replaceChildren();
+    const rows = all.filter(shown);
+    const done = all.filter((t) => t.label).length;
+    document.getElementById('count').textContent =
+      `${rows.length} shown, ${done} of ${all.length} labelled`;
+    for (const t of rows) {
+      const card = el('div', 'card');
+      card.append(el('div', 'meta', header(t)));
+      card.append(el('pre', '', t.transcript || t.error || t.stale || ''));
+      const ul = el('ul', 'checks');
+      t.checks.forEach((c, i) => ul.append(checkLine(t, c, i)));
+      card.append(ul);
+      const row = el('div', 'row');
+      const note = el('textarea');
+      note.placeholder = 'Note (optional)';
+      note.value = t.label ? t.label.note : '';
+      const err = el('span', 'no');
+      row.append(note, labelButton(t, 'pass', note, err), labelButton(t, 'fail', note, err), err);
+      card.append(row);
+      list.append(card);
+    }
+  }
+
+  document.getElementById('show').onchange = draw;
+  load();
+</script>
+</body>
+</html>

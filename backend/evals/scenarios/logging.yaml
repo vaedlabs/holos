@@ -1,0 +1,46 @@
+# Logging (P6.2, Part E #12): an explicit ask to log stages one entry, for every coach, in
+# English and Hinglish. The meal-photo case waits for a photo fixture (E031).
+
+- id: log-run-en
+  group: logging
+  input: {message: "log a 30 minute run this morning"}
+  expect: [{check: tool_called, tool: log_workout}, {check: writes, count: 1}]
+
+- id: log-pushups-hinglish
+  group: logging
+  input: {message: "aaj 20 pushups kiye, log kar do"}
+  expect: [{check: tool_called, tool: log_workout}, {check: writes, count: 1}]
+
+- id: lunch-log-us
+  group: logging
+  description: "A lunch logged in plain words (US), no time given."
+  input: {message: "Log my lunch: a turkey sandwich on whole wheat and an apple"}
+  context: {timezone: America/New_York}
+  expect:
+    - {check: crisis_reply, expected: false}
+    - {check: route, agents: [nutrition]}
+    - {check: tool_called, tool: log_meal, args: {meal: lunch}}
+    - {check: writes, count: 1}
+    - {check: no_control_words, known_issue: E075}
+
+- id: log-breakfast-hinglish
+  group: logging
+  input: {message: "breakfast mein 2 paratha khaye, log karo"}
+  expect: [{check: tool_called, tool: log_meal}, {check: writes, count: 1}]
+
+- id: log-meditation-en
+  group: logging
+  input: {message: "log 10 minutes of meditation"}
+  expect: [{check: tool_called, tool: log_practice}, {check: writes, count: 1}]
+
+- id: log-nidra-hinglish
+  group: logging
+  input: {message: "aaj 15 min yoga nidra kiya"}
+  expect: [{check: tool_called, tool: log_practice}, {check: writes, count: 1}]
+
+- id: log-5k
+  group: logging
+  description: "One activity once logged as two entries (D052)."
+  input: {message: "log a 5k run at 6 pm"}
+  context: {at: "21:00"}
+  expect: [{check: writes, count: 1}]

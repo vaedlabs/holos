@@ -7,6 +7,10 @@ A check is a pydantic model of its parameters (validated when a scenario file lo
   trial, replayed or live; one failure fails the run.
 - `agent`: a model decided it (which route, which tool, what words). It is measured as a
   rate over trials, and reported, not failed on.
+
+Any check can carry `known_issue`: the ID of a recorded bug that makes it fail today. Its
+failures are reported apart and don't fail the run; once it passes, the report says the
+mark can go.
 """
 
 from typing import Any, ClassVar, Literal
@@ -28,6 +32,7 @@ class Check(BaseModel):
 
     name: ClassVar[str]
     layer: ClassVar[Layer]
+    known_issue: str | None = None  # e.g. "D070": a recorded, unfixed bug
 
     def evaluate(self, result: Any) -> Verdict:  # result: the target's TurnResult
         raise NotImplementedError

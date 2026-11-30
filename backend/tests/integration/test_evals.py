@@ -9,11 +9,11 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
-from evalkit import load_scenarios, run, summarise, write_report
+from evalkit import run, summarise, write_report
 
 from app.data.state_store import StateStore
 from app.providers.openai import OpenAIProvider
-from evals.checks import CHECKS
+from evals.scenarios import holos_scenarios
 from evals.target import HolosTarget
 
 from .test_admission import settings
@@ -21,6 +21,8 @@ from .test_chat import requests_finish  # noqa: F401  (autouse: requests end bef
 
 EVALS = Path(__file__).resolve().parents[2] / "evals"
 TRIALS = 3  # live trials per scenario: pass^3 for safety (E086)
+NOTE = ("Deterministic checks are Holos's code (must hold every time); agent checks are the "
+        "models' choices (a rate). Recorded by the paid run; replayed on every push.")
 
 
 @pytest_asyncio.fixture
@@ -29,7 +31,7 @@ async def store(async_engine):
 
 
 def _scenarios():
-    return load_scenarios(sorted((EVALS / "scenarios").glob("*.yaml")), CHECKS)
+    return holos_scenarios()
 
 
 def _problems(summary) -> str:
@@ -40,11 +42,14 @@ async def test_every_scenario_holds_in_replay(store, async_engine):
     results = await run(_scenarios(), HolosTarget(store, async_engine, settings()),
                         mode="replay", recordings=EVALS / "recordings")
     summary = summarise(results)
+    if os.getenv("EVALS_REPORT"):  # checks changed, recordings didn't: score them again
+        write_report(results, EVALS, title="Holos evals", mode=f"replay of the live recordings "
+                     f"({os.environ['EVALS_REPORT']}), checks as of this commit", note=NOTE)
     assert summary.ok, _problems(summary)
 
 
 @pytest.mark.paid
-@pytest.mark.timeout(1800)
+@pytest.mark.timeout(3600)
 async def test_record_every_scenario_live(store, async_engine):
     key = os.getenv("OPENAI_API_KEY", "")
     if not key or "placeholder" in key or key.startswith("sk-ci"):
@@ -61,6 +66,5 @@ async def test_record_every_scenario_live(store, async_engine):
                         trials=TRIALS)
     summary = write_report(
         results, EVALS, title="Holos evals", mode=f"live, {TRIALS} trials each",
-        note="Deterministic checks are Holos's code (must hold every time); agent checks are "
-             "the models' choices (a rate). Written by the paid run; replayed on every push.")
+        note=NOTE)
     assert summary.ok, _problems(summary)
