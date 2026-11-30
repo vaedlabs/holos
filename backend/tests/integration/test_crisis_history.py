@@ -2,6 +2,7 @@
 reload the person sees what they sent and the helplines; the router and coaches never read
 either; saving can't hold the helplines back, and a turn sent again is kept once."""
 
+import asyncio
 import uuid
 
 import pytest_asyncio
@@ -94,3 +95,40 @@ async def test_nothing_is_kept_without_the_csrf_check_a_guest_or_a_valid_request
         events = _events(await _post(app, principal, payload, csrf=csrf))
         assert _names(events) == ["accepted", "crisis", "done"]
     assert await _rows(async_engine) == []
+
+
+async def test_the_turn_is_kept_before_done_so_a_reload_after_done_shows_it(
+        store, async_engine, monkeypatch):
+    """Found in P6.2's CI run: saved after the response, a reload right after `done` read
+    the history before the turn was in it. Now: the helplines, the save, then `done`."""
+    order = []
+    real_keep, real_done = chat._keep_crisis_turn, chat.Composer.done
+
+    async def slow_keep(*args):
+        await asyncio.sleep(0.2)  # a slow database
+        await real_keep(*args)
+        order.append("saved")
+
+    async def done(self, *args, **kwargs):
+        order.append("done")
+        await real_done(self, *args, **kwargs)
+
+    monkeypatch.setattr(chat, "_keep_crisis_turn", slow_keep)
+    monkeypatch.setattr(chat.Composer, "done", done)
+    me = await account(store, async_engine)
+    events = _events(await _post(_app(store, async_engine, Models()), me, _payload(CRISIS)))
+    assert _names(events) == ["accepted", "crisis", "done"]
+    assert order == ["saved", "done"]
+
+
+async def test_a_save_past_its_time_still_ends_the_stream(store, async_engine, monkeypatch,
+                                                          caplog):
+    async def stuck(*args):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(chat, "_keep_crisis_turn", stuck)
+    monkeypatch.setattr(chat, "CRISIS_SAVE_S", 0.05)
+    me = await account(store, async_engine)
+    events = _events(await _post(_app(store, async_engine, Models()), me, _payload(CRISIS)))
+    assert _names(events) == ["accepted", "crisis", "done"]
+    assert "not kept in the history in time" in caplog.text

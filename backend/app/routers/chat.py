@@ -25,6 +25,7 @@ is confirmed, discarded ("Don't log") or replaced by a newer one of its kind (Pa
 logs.
 """
 
+import asyncio
 import json
 import logging
 import uuid
@@ -32,7 +33,6 @@ import uuid
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
-from starlette.background import BackgroundTask
 
 from app.agents.clock import known_zone, zone
 from app.agents.schemas import CONTRACT_VERSION, ChatPayload, ConfirmWrite, StagedWrite, Usage
@@ -78,6 +78,9 @@ router = APIRouter(prefix="/agents/chat", tags=["chat"])
 writes_router = APIRouter(prefix="/agents/writes", tags=["chat"])
 
 NO_USAGE = Usage(tokens_in=0, tokens_out=0, cost_usd=0.0)
+# How long a crisis turn's save may hold back `done` (the helplines are already sent): a
+# save takes milliseconds; past this the database is in trouble and `done` goes anyway
+CRISIS_SAVE_S = 2.0
 
 
 @router.post("/stream")
@@ -262,9 +265,10 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
                          ) -> StreamingResponse:
     """Stage 3: the signed-off text and helplines, with no session needed and no LLM
     call. The flag is set only for a request that passes the session and CSRF check
-    (C.16); a failed check never blocks the helplines. The stream isn't saved: it is
-    complete at once. An account's turn is kept in its history once the helplines have
-    gone, never for the models (E085)."""
+    (C.16); a failed check never blocks the helplines. The stream isn't saved for
+    reconnecting: it is complete at once. An account's turn is kept in its history, never
+    for the models (E085): after the helplines are sent and before `done`, as every turn
+    is saved before its `done` (C.5), so a reload after `done` shows it."""
     principal = await resolve_principal(request, store, settings)
     mode = principal.mode if principal is not None else "guest"
     checked = False
@@ -282,22 +286,36 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
     live = LiveSink()
     composer = Composer(trace_id, mode, live)
     await composer.accepted(CONTRACT_VERSION)
-    await composer.crisis()
-    await composer.done(trace_view(trace, "crisis", [], [], [], NO_USAGE), NO_USAGE)
+    await composer.crisis()  # on its way now: nothing below holds the helplines back
+    keep = checked and principal.user_id is not None
+    worker.spawn(_finish_crisis(composer, trace, sessions, payload,
+                                principal.user_id if keep else None))
     record(store.engine, Outcome(trace, principal.session.id_hash if principal else None,
                                  principal.user_id if principal else None, route="crisis",
                                  usage=NO_USAGE.model_dump(mode="json"), success=True))
-    response = sse_response(live.events())
-    if checked and principal.user_id is not None:
-        response.background = BackgroundTask(_keep_crisis_turn, sessions, principal.user_id,
-                                             payload, trace_id, composer.shown)
-    return response
+    return sse_response(live.events())
+
+
+async def _finish_crisis(composer: Composer, trace: Trace, sessions: Sessions, payload: dict,
+                         user_id: int | None) -> None:
+    """The account's turn kept, then `done`. A save that fails or takes longer than
+    CRISIS_SAVE_S is logged and `done` goes anyway: the person already has the helplines.
+    Found in P6.2's CI run: saved after the response instead, a reload right after `done`
+    could read the history before the turn was in it."""
+    try:
+        if user_id is not None:
+            await asyncio.wait_for(_keep_crisis_turn(sessions, user_id, payload,
+                                                     composer.trace_id, composer.shown),
+                                   CRISIS_SAVE_S)
+    except TimeoutError:
+        log.error("crisis turn not kept in the history in time: trace=%s", composer.trace_id)
+    finally:  # the stream always ends: an open one would leave the chat waiting
+        await composer.done(trace_view(trace, "crisis", [], [], [], NO_USAGE), NO_USAGE)
 
 
 async def _keep_crisis_turn(sessions: Sessions, user_id: int, payload: dict, trace_id: str,
                             shown: list[dict]) -> None:
-    """After the response: a slow or failed save can't hold the helplines back. Only a
-    request that validates is kept, as any other turn would be (E085)."""
+    """Only a request that validates is kept, as any other turn would be (E085)."""
     try:
         chat_payload = ChatPayload.model_validate(payload)
     except ValidationError:
