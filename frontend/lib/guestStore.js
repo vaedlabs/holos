@@ -5,6 +5,7 @@
  *   const store = guestStore()                       // localStorage
  *   const input = store.chatInput(message)           // message + profile + last 6 turns
  *   const replaced = store.recordTurn(events)        // after `done`: history, cards, logs
+ *   store.keepCrisis(message, id, card)  /  unsent() // a crisis turn kept as its helplines show
  *   await store.confirm(id, { at, meal, leftOut })   // a held entry, dated as confirmed
  *   store.discard(id)                                // "Don't log"
  *   await store.clearMyData()                        // nothing left; the session ends
@@ -36,7 +37,8 @@ import { signOut } from './api'
  * @typedef {import('../types/contracts').TraceView} TraceView
  * @typedef {import('../types/contracts').ImportPayload} ImportPayload
  * @typedef {import('../types/contracts/history_page').StagedWrite} StagedWrite
- * @typedef {HistoryTurn & { trace_id?: string, display?: ShownEvent[] | null, crisis?: boolean }} StoredTurn
+ * @typedef {HistoryTurn & { trace_id?: string, display?: ShownEvent[] | null, crisis?: boolean,
+ *   request_id?: string }} StoredTurn
  * @typedef {{ id: string, entry: StagedWrite, at: string }} StoredLog
  * @typedef {import('../types/contracts/history_page').LogMealArgs['meal']} MealType
  * @typedef {Omit<CardData, 'entry' | 'attributes'> & { id: string, turn: string, card: number,
@@ -190,15 +192,45 @@ export function guestStore(storage = globalThis.localStorage,
     },
 
     /**
+     * A crisis message, kept the moment its helplines show, before the server has it: a
+     * reload at once still shows what was sent and the helplines (E085, R21). `recordTurn`
+     * completes it when `done` comes; until then `unsent` lists it, to send again.
+     * @param {string} message
+     * @param {string} requestId the request's client_request_id
+     * @param {ShownEvent} crisis the helplines card the browser showed
+     */
+    keepCrisis(message, requestId, crisis) {
+      const data = read()
+      if (data.turns.some((t) => t.request_id === requestId)) return
+      const ts = now().toISOString()
+      data.turns.push({ role: 'user', content: message, ts, crisis: true, request_id: requestId },
+                      { role: 'assistant', content: '', ts, display: [crisis], crisis: true,
+                        request_id: requestId })
+      write(data)
+    },
+
+    /**
+     * Crisis messages kept here that no `done` has confirmed: the server may never have had
+     * them (the page closed or reloaded first).
+     * @returns {{ message: string, requestId: string }[]}
+     */
+    unsent() {
+      const turns = read().turns
+      return turns.flatMap((t, i) => (t.crisis && t.role === 'user' && t.request_id
+        && !turns[i + 1]?.trace_id ? [{ message: t.content, requestId: t.request_id }] : []))
+    },
+
+    /**
      * A finished turn (`done`): the signed exchange, what was shown, logs and held entries.
      * A crisis turn has no signed exchange: it is kept to show again, marked so it is never
      * sent, imported or counted (E085). Returns the trace IDs of earlier turns whose cards a
      * newer entry replaced, so the chat can redraw them at once (D064).
      * @param {ChatEvent[]} events
      * @param {string} [message] the person's message, for a crisis turn
+     * @param {string} [requestId] the request's client_request_id: a turn kept by `keepCrisis`
      * @returns {string[]}
      */
-    recordTurn(events, message = '') {
+    recordTurn(events, message = '', requestId = '') {
       const done = events.find((e) => e.name === 'done')
       if (!done) return []
       const traceId = done.data.trace_id
@@ -208,16 +240,22 @@ export function guestStore(storage = globalThis.localStorage,
         return /** @type {ShownEvent} */ ({
           event: name, data: name === 'pending_write' ? { ...shown, state: 'waiting' } : shown })
       })
+      const data = read()
+      const kept = requestId ? data.turns.findIndex((t) => t.request_id === requestId) : -1
       if (!done.data.turn || !done.data.said) {
         if (!message || !display.some((e) => e.event === 'crisis')) return []
-        const data = read()
+        if (kept >= 0) { // kept when its helplines showed: the server's answer completes it
+          data.turns[kept + 1] = { ...data.turns[kept + 1], trace_id: traceId, display }
+          write(data)
+          return []
+        }
         const ts = now().toISOString()
         data.turns.push({ role: 'user', content: message, ts, crisis: true },
                         { role: 'assistant', content: '', ts, trace_id: traceId, display, crisis: true })
         write(data)
         return []
       }
-      const data = read()
+      if (kept >= 0) data.turns.splice(kept, 2) // the server didn't find a crisis: its turn instead
       data.turns.push(done.data.said) // the server's copy, as signed: never rewritten here
       data.turns.push({ ...done.data.turn, trace_id: traceId, display })
 

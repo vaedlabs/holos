@@ -716,6 +716,19 @@
           "title": "At",
           "type": "string"
         },
+        "client_request_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Request Id"
+        },
         "display": {
           "anyOf": [
             {

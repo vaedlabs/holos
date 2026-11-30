@@ -73,7 +73,9 @@ def _message(row: ConversationMessage) -> HistoryMessage:
     return HistoryMessage(id=row.id, role=row.role, text=row.content,
                           agents=row.agents or None, display=_display(row),
                           photo=_photo(row.image_path),
-                          photo_deleted=row.photo_deleted_at is not None, at=row.created_at)
+                          photo_deleted=row.photo_deleted_at is not None, at=row.created_at,
+                          client_request_id=row.client_request_id if row.role == "user"
+                          else None)
 
 
 def _display(row: ConversationMessage) -> list | None:

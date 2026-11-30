@@ -73,12 +73,15 @@ async def test_the_history_holds_the_turn_as_it_was_streamed(store, async_engine
                     physical=[_physical("back_squat", "glute_bridge"),
                               _physical("glute_bridge")],
                     mental=[_mental()], summary=[_result(text="Both plans are below.")])
-    events = _events(await _post(_app(store, async_engine, models), me,
-                                 _payload("legs and sleep")))
+    payload = _payload("legs and sleep")
+    events = _events(await _post(_app(store, async_engine, models), me, payload))
     await _settled()
     [said, answer] = (await _page(store, async_engine, clean, me))["messages"]
     assert (said["role"], said["text"], said["agents"], said["display"], said["photo"]) == (
         "user", "legs and sleep", None, None, None)
+    # The key the browser sent it with, on the message only (R21)
+    assert (said["client_request_id"], answer["client_request_id"]) == (
+        payload["client_request_id"], None)
     assert answer["agents"] == ["physical", "mental"]
     assert answer["text"].startswith("Both plans are below.")
     # Every content event, in order: the summary, both sections, the caveat; no progress

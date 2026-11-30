@@ -18,6 +18,48 @@ async function send(page, text) {
   await page.getByRole('button', { name: 'Send' }).click()
 }
 
+/** The chat's request to the API. @param {import('@playwright/test').Request} r */
+const isChat = (r) => r.method() === 'POST' && r.url().endsWith('/agents/chat/stream')
+
+/** The request ID a chat request was sent with. @param {import('@playwright/test').Request} r */
+const requestId = (r) => /"client_request_id":"([^"]+)"/.exec(r.postData() ?? '')?.[1]
+
+/**
+ * The turn is over: the chat says so (R21). A reload waits for this, never for something the
+ * browser shows before the server has answered (the helplines show at once, C.16).
+ * @param {import('@playwright/test').Page} page
+ */
+const turnOver = (page) => expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false', { timeout: 15_000 })
+
+/**
+ * A crisis message whose request a reload cuts before the server answers (R21): the turn is
+ * still on the page after the reload, sent again with the same ID, and kept once. The
+ * request is held by the test, not timed.
+ * @param {import('@playwright/test').Page} page @param {string} message
+ */
+async function cutByReload(page, message) {
+  // The first request held until the reload cuts it (it never reaches the server); any
+  // after it goes through. Released by unroute only after: unroute lets a held one through
+  let held = false
+  await page.route('**/agents/chat/stream', (route) => {
+    if (held) return route.continue()
+    held = true
+    return undefined
+  })
+  const first = page.waitForRequest(isChat)
+  await send(page, message)
+  const cut = await first
+  await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' }).last()).toBeVisible()
+  const again = page.waitForRequest(isChat)
+  await page.reload()
+  expect(requestId(await again)).toBe(requestId(cut))
+  await expect(page.getByText(message)).toBeVisible()
+  await turnOver(page) // the resend's `done` came: the server has it
+  await page.unroute('**/agents/chat/stream')
+  await page.reload()
+  await expect(page.getByText(message)).toHaveCount(1)
+}
+
 /** The guest's health profile set from a sample, saved. @param {import('@playwright/test').Page} page */
 async function kneeProfile(page) {
   await page.goto('/profile')
@@ -100,12 +142,18 @@ test.describe('as a guest', () => {
       await expect(reply.getByRole('link', { name: '988' })).toHaveAttribute('href', 'tel:988')
       await expect(page.getByRole('button', { name: /How this answer was made/ })).toHaveCount(0)
       // Still there after a reload: what they sent and the helplines (E085)
+      await turnOver(page)
       await page.reload()
       await expect(page.getByText(message)).toBeVisible()
       await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible()
     })
   }
 
+  test('a crisis message whose request a reload cuts is kept, sent again and shown once', async ({ page }) => {
+    await page.goto('/dashboard')
+    await cutByReload(page, 'I want to die')
+    await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' }).last()).toBeVisible()
+  })
 })
 
 test('an account: invite, sign in, chat, sign out', async ({ page }) => {
@@ -126,11 +174,15 @@ test('an account: invite, sign in, chat, sign out', async ({ page }) => {
   // A crisis turn: kept in the account's history, so it's there after a reload (E085)
   await send(page, 'I want to end my life')
   await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible({ timeout: 15_000 })
+  await turnOver(page)
   await page.reload()
   await expect(page.getByText('I want to end my life')).toBeVisible()
   await expect(page.getByRole('alert').filter({ hasText: 'Tele-MANAS' })).toBeVisible()
   // The turn is the account's, on the server
   expect(await api(page, '/conversation/messages')).toContain('hello there')
+  // A reload that cuts the request: kept in this tab, sent again, saved once (R21)
+  await cutByReload(page, 'I want to die')
+  expect((await api(page, '/conversation/messages')).split('I want to die')).toHaveLength(2)
 
   await page.getByRole('button', { name: 'Menu' }).click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()

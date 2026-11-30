@@ -21,6 +21,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { useRequireAuth } from '@/hooks/useAuth'
 import { api } from '@/lib/api'
 import { CRISIS_TEXT, HELPLINES, crisisCheck } from '@/lib/crisis'
+import { crisisOutbox } from '@/lib/crisisOutbox'
 import { guestStore } from '@/lib/guestStore'
 import { shrinkPhoto } from '@/lib/image'
 import { NOT_ATTACHED, retryId, sendChat } from '@/lib/stream'
@@ -57,6 +58,8 @@ export default function ChatPage() {
 /** @param {{ guest: boolean }} props */
 function Chat({ guest }) {
   const store = useMemo(() => (guest ? guestStore() : null), [guest])
+  // An account's crisis messages not yet confirmed by the server, kept in this tab (R21)
+  const outbox = useMemo(() => (guest ? null : crisisOutbox()), [guest])
 
   const [entries, setEntries] = useState(() => /** @type {Entry[]} */ (store ? guestEntries(store) : []))
   const [before, setBefore] = useState(/** @type {number | null | undefined} */ (null))
@@ -75,18 +78,51 @@ function Chat({ guest }) {
   // Read again after a guest's data is saved to the account, so it shows here at once
   const [reads, setReads] = useState(0)
 
-  // An account's newest page of history
+  // A crisis message kept here but not confirmed (the page reloaded or closed before `done`),
+  // sent again with its own ID, quietly: the helplines are already on the page. Confirmed by
+  // `done`; otherwise tried again the next time the chat opens (E085, R21). The chat is busy
+  // until it ends, as for any send
+  const delivering = useRef(new Set())
+  const [resending, setResending] = useState(0)
+  const deliver = useCallback(async (/** @type {string} */ message, /** @type {string} */ requestId) => {
+    if (delivering.current.has(requestId)) return
+    delivering.current.add(requestId)
+    setResending((prev) => prev + 1)
+    /** @type {any[]} */
+    const events = []
+    const input = { message, timezone: zone() }
+    try {
+      const result = await sendChat(store ? store.chatInput(message, input) : input, {
+        clientRequestId: requestId, onEvent: (event) => { events.push(event) } })
+      if (result.outcome !== 'done') return
+      if (store) store.recordTurn(events, message, requestId)
+      else outbox?.remove(requestId)
+    } finally {
+      setResending((prev) => prev - 1)
+    }
+  }, [store, outbox])
+
+  useEffect(() => {
+    for (const kept of store ? store.unsent() : []) deliver(kept.message, kept.requestId)
+  }, [store, deliver])
+
+  // An account's newest page of history, then its crisis messages the server doesn't list yet
   useEffect(() => {
     if (guest) return undefined
     let live = true
     api.getConversationHistory().then((page) => {
       if (!live) return
-      setEntries(page.messages.map(fromHistory))
+      const listed = new Set(page.messages.map((m) => m.client_request_id).filter(Boolean))
+      const kept = outbox ? outbox.list() : []
+      for (const k of kept.filter((k) => listed.has(k.id))) outbox?.remove(k.id)
+      const waiting = kept.filter((k) => !listed.has(k.id))
+      setEntries([...page.messages.map(fromHistory), ...waiting.flatMap(keptCrisis)])
       setBefore(page.before)
+      for (const k of waiting) deliver(k.message, k.id)
     }).catch((err) => live && setFailed({ message: err.message }))
       .finally(() => live && setLoaded(true))
     return () => { live = false }
-  }, [guest, reads])
+  }, [guest, reads, outbox, deliver])
 
   // Follow the answer as it grows, unless the person has scrolled up to read
   useEffect(() => {
@@ -137,6 +173,10 @@ function Chat({ guest }) {
     // (C.16; owner, Part E #78). It is still sent, so the server records it. Kept last in the
     // answer's events: an answer has one crisis card (turnView), so the server's adds no second
     const local = crisisCheck(message).matched ? [localCrisis()] : []
+    const requestId = again?.requestId || crypto.randomUUID()
+    // Kept as the helplines show, not when `done` comes: a reload at once keeps them (R21)
+    if (local.length && store) store.keepCrisis(message, requestId, { event: 'crisis', data: local[0].data })
+    if (local.length && outbox) outbox.add({ id: requestId, message, ts: new Date().toISOString() })
     if (again) {
       setEntries((prev) => prev.map((e) => (e.key === key ? { ...e, events: [...local], live: true } : e)))
     } else {
@@ -148,7 +188,7 @@ function Chat({ guest }) {
     const input = { message, timezone: zone(), ...(agents?.length ? { agents } : {}) }
     const result = await sendChat(store ? store.chatInput(message, input) : input, {
       image,
-      ...(again?.requestId ? { clientRequestId: again.requestId } : {}),
+      clientRequestId: requestId,
       onEvent: (event) => {
         events.push(event)
         if (event.name === 'step') setStatus((prev) => stepStatus(prev, event.data.name))
@@ -163,7 +203,8 @@ function Chat({ guest }) {
       // Earlier cards this answer's entries replaced say so at once, not after a reload: a guest's
       // redraw from the store (D064); an account's waiting ones of the same kind are marked as the
       // server marks them (D067)
-      const replaced = store ? store.recordTurn(events, message) : []
+      const replaced = store ? store.recordTurn(events, message, requestId) : []
+      outbox?.remove(requestId) // the server has it: its history lists it from now on
       const shown = new Map(store ? store.data().turns.map((t) => [t.trace_id, t.display]) : [])
       const kinds = guest ? new Set() : heldKinds(events)
       setEntries((prev) => prev.map((e) => {
@@ -191,7 +232,7 @@ function Chat({ guest }) {
     setFailed({ message: result.message, input: { message, image, agents },
                 again: result.code === 'interrupted'
                   ? { key, requestId: retryId(result, again) } : null })
-  }, [guest, store])
+  }, [guest, store, outbox])
 
   /** A coach that failed, asked again on its own. @param {Asked} asked */
   const retryWith = (asked) => (/** @type {string} */ agent) => send({ ...asked, agents: [agent] })
@@ -266,7 +307,8 @@ function Chat({ guest }) {
         <HeaderMenu guest={guest} />
       </AppHeader>
 
-      <main ref={thread} className="mx-auto flex w-full max-w-chat flex-1 flex-col gap-6 px-4 pt-6 pb-4" aria-live="polite">
+      <main ref={thread} className="mx-auto flex w-full max-w-chat flex-1 flex-col gap-6 px-4 pt-6 pb-4" aria-live="polite"
+        aria-busy={sending || resending > 0}>
         {before && (
           <Button type="button" variant="ghost" className="self-center" onClick={older}>
             Show earlier messages
@@ -350,6 +392,17 @@ function guestEntries(store) {
     ? { key: `g${i}`, role: 'user', text: t.content }
     : { key: `g${i}`, role: 'assistant', text: t.content, events: t.display,
         traceId: t.trace_id, saved: true }))
+}
+
+/**
+ * An account's crisis message kept in this tab, shown after the history until the server
+ * lists it (R21): what was sent and the helplines the browser showed.
+ * @param {import('@/lib/crisisOutbox').Kept} kept
+ * @returns {Entry[]}
+ */
+function keptCrisis(kept) {
+  return [{ key: `k${kept.id}-q`, role: 'user', text: kept.message },
+          { key: `k${kept.id}`, role: 'assistant', events: [localCrisis()], saved: true }]
 }
 
 /**

@@ -378,6 +378,7 @@ export interface HistoryPage {
 export interface HistoryMessage {
   agents?: ('physical' | 'nutrition' | 'mental')[] | null
   at: string
+  client_request_id?: string | null
   display?:
     | (
         | ShownSectionStartEvent

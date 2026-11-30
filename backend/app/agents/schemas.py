@@ -925,6 +925,9 @@ class HistoryMessage(_Model):
     # Its photo was deleted after 90 days (R16, Part E #81): the chat says so where it was
     photo_deleted: bool = False
     at: datetime
+    # The person's message: the key the browser sent it with, so the browser knows the
+    # server has a turn it kept itself until then (R21)
+    client_request_id: UUID | None = None
 
 
 class HistoryPage(_Model):

@@ -14,6 +14,7 @@
  * `{code, message}` body, shown to the person as it is.
  */
 
+import { forgetCrisisOutbox } from './crisisOutbox'
 import { forgetTab } from './logsTab'
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
@@ -213,6 +214,7 @@ export async function startGuest(turnstileToken, fetchImpl = fetch) {
 
 /** @param {string} email @param {string} password @param {typeof fetch} [fetchImpl] */
 export async function signIn(email, password, fetchImpl = fetch) {
+  forgetCrisisOutbox() // another sign-in's, in this tab: never shown to this account
   return rememberSession(await request('/auth/login', {
     method: 'POST', body: { email, password }, fetchImpl, withCsrf: false }))
 }
@@ -222,6 +224,7 @@ export async function signIn(email, password, fetchImpl = fetch) {
  * @param {typeof fetch} [fetchImpl]
  */
 export async function acceptInvite(token, email, password, consent, fetchImpl = fetch) {
+  forgetCrisisOutbox()
   return rememberSession(await request('/invites/accept', {
     method: 'POST', body: { token, email, password, consent }, fetchImpl, withCsrf: false }))
 }
@@ -238,6 +241,7 @@ export async function signOut(fetchImpl = fetch) {
   } finally {
     forgetSession()
     forgetTab() // the Logs drawer's remembered tab is this account's
+    forgetCrisisOutbox() // and so are its crisis messages not yet confirmed
   }
 }
 

@@ -170,6 +170,31 @@ describe('a crisis turn (E085)', () => {
     expect(only.hasData()).toBe(false) // nothing to offer an account
   })
 
+  it('is kept as its helplines show, completed by `done`, never twice (R21)', () => {
+    const storage = memoryStorage()
+    const card = CRISIS.find((e) => e.name === 'crisis')
+    store(storage).keepCrisis(MESSAGE, 'r1', { event: 'crisis', data: card.data })
+    const reloaded = store(storage) // a reload before `done`
+    expect(reloaded.data().turns.map((t) => [t.role, t.content])).toEqual(
+      [['user', MESSAGE], ['assistant', '']])
+    expect(reloaded.unsent()).toEqual([{ message: MESSAGE, requestId: 'r1' }])
+    reloaded.keepCrisis(MESSAGE, 'r1', { event: 'crisis', data: card.data }) // sent again
+    reloaded.recordTurn(CRISIS, MESSAGE, 'r1')
+    const turns = reloaded.data().turns
+    expect(turns).toHaveLength(2)
+    expect(turns[1].trace_id).toBe(CRISIS.find((e) => e.name === 'done').data.trace_id)
+    expect(reloaded.unsent()).toEqual([])
+    expect(JSON.stringify(reloaded.chatInput('next').guest_history)).not.toContain(MESSAGE)
+  })
+
+  it('a kept turn the server answered as an ordinary turn gives way to it', () => {
+    const s = store()
+    s.keepCrisis('a leg workout', 'r2', { event: 'crisis', data: {} })
+    s.recordTurn(turnEvents({ message: 'a leg workout' }), 'a leg workout', 'r2')
+    expect(s.data().turns.some((t) => t.crisis)).toBe(false)
+    expect(s.data().turns).toHaveLength(2)
+  })
+
   it('needs the message and the crisis event: any other unsigned turn is not kept', () => {
     const s = store()
     s.recordTurn(CRISIS)
