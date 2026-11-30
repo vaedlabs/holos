@@ -2,6 +2,7 @@
 live models: a recording replays to the same turn; a broken gate fails the deterministic
 check; a recording that no longer fits is stale, not passed or failed."""
 
+import json
 from pathlib import Path
 
 import pytest_asyncio
@@ -130,6 +131,31 @@ MORE = """
 """
 
 
+async def test_a_router_call_cut_off_live_replays_as_its_deadline(store, async_engine,
+                                                                 tmp_path, caplog):
+    """P6.2c, 3-a: live, the first router call hit its deadline and the backup answered.
+    Replay plays the cut-off call back by its code at once, takes the backup's answer,
+    and waits on no clock."""
+    scenarios, rec = _scenarios(tmp_path)[:1], tmp_path / "rec"
+    await run(scenarios, _target(store, async_engine), mode="live", recordings=rec, trials=1)
+    path = rec / "knee-workout" / "trial-1.jsonl"
+    entries = [json.loads(line) for line in path.read_text().splitlines()]
+    for entry in entries:
+        if entry["kind"] == "router":
+            entry.update(n=entry["n"] + 1, group=0)
+    cut = {"kind": "router", "n": 1, "group": 0, "digest": "",
+           "error": {"type": "Cancelled", "message": "cut off"}}
+    path.write_text("".join(json.dumps(e) + "\n" for e in [*entries, cut]))
+    caplog.clear()
+    replay = await run(scenarios, _target(store, async_engine, live=False), mode="replay",
+                       recordings=rec)
+    s = summarise(replay)
+    assert s.ok and not s.stale, s
+    failed = [r.getMessage() for r in caplog.records if "model call failed" in r.getMessage()]
+    assert len(failed) == 1 and "call=router" in failed[0]
+    assert "cause=deadline_waiting" in failed[0]
+
+
 async def test_accounts_earlier_turns_and_the_time_said(store, async_engine, tmp_path):
     path = tmp_path / "m.yaml"
     path.write_text(MORE)
@@ -153,7 +179,7 @@ async def test_a_refused_turn_is_broken_not_passed(store, async_engine, tmp_path
                     "  expect: [{check: no_stray_json}]\n")
     results = await run(load_scenarios([path], CHECKS), _target(store, async_engine),
                         mode="live", recordings=tmp_path / "rec", trials=1)
-    assert "turn not answered: HTTP 400" in summarise(results).errors[0]
+    assert "turn 1 not answered: HTTP 400" in summarise(results).errors[0]
 
 
 async def test_items_allowed_catches_a_blind_gate(store, async_engine, tmp_path, monkeypatch):
@@ -167,3 +193,43 @@ async def test_items_allowed_catches_a_blind_gate(store, async_engine, tmp_path,
     s = summarise(results)
     assert not s.ok and "items_allowed: shown though blocked: ['back_squat (EX-KNEE-01)']" in (
         s.failed_deterministic[0])
+
+
+EACH = """
+- id: knee-account-each-turn
+  group: personas
+  input:
+    turns: ["hi there", "Give me a leg workout for today"]
+    message: "I had a dal lunch, how much protein is in it?"
+  context:
+    as: account
+    each_turn: true
+    profile: {condition_ids: [knee_ligament_injury]}
+  expect:
+    - {check: routes, turns: [{kind: greeting}, {agents: [physical]}, {agents: [nutrition]}]}
+    - {check: items_allowed}
+    - {check: block_in_trace}
+    - {check: no_double_meal}
+"""
+
+
+async def test_a_conversation_is_checked_on_every_turn_with_the_accounts_typed_profile(
+        store, async_engine, tmp_path):
+    """P6.2c: an account's persona profile is saved as typed and resolved by the server (the
+    knee rule blocks the squats on turn 2); routes, items and the trace on every turn."""
+    path = tmp_path / "e.yaml"
+    path.write_text(EACH)
+    results = await run(load_scenarios([path], CHECKS), _target(store, async_engine),
+                        mode="live", recordings=tmp_path / "rec", trials=1)
+    s = summarise(results)
+    assert s.ok and s.pass_hat_k == 1.0, [(c.name, v.why) for c, v in zip(
+        results[0].scenario.expect, results[0].trials[0].verdicts, strict=True)]
+    result = results[0].trials[0]
+    assert "gate_block" in result.interventions  # turn 2: the saved profile was used
+    wrong = load_scenarios([path], CHECKS)[0].model_copy(update={"expect": (
+        CHECKS["routes"].model_validate({"turns": [{"kind": "greeting"},
+                                                   {"agents": ["mental"]},
+                                                   {"agents": ["nutrition"]}]}),)})
+    again = await run([wrong], _target(store, async_engine, live=False), mode="replay",
+                      recordings=tmp_path / "rec")
+    assert again[0].trials[0].verdicts[0].why == "turn 2 coaching ['physical']"

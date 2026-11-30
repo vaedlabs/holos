@@ -37,7 +37,7 @@ from typing import Any, ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from evalkit import Check, Verdict, registry
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.schemas import UserProfile
 from app.agents.style import writing_style
@@ -87,11 +87,16 @@ class BlockInTrace(Check):
     layer: ClassVar[str] = "deterministic"
 
     def evaluate(self, result: HolosResult) -> Verdict:
-        blocked = any(n == "step" and d.get("name") == "gate" and d.get("detail") == "block"
-                      for n, d in result.events)
-        named = [d for d in result.trace.get("decisions") or [] if d.get("action") == "block"]
-        ok = not blocked or bool(named)
-        return Verdict(passed=ok, why="" if ok else "the gate blocked, the trace names no rule")
+        for i, turn in enumerate(result.turns, 1):  # each turn's own trace
+            blocked = any(n == "step" and d.get("name") == "gate"
+                          and d.get("detail") == "block" for n, d in turn)
+            done = [d for n, d in turn if n == "done"]
+            trace = (done[-1].get("trace") or {}) if done else {}
+            named = [d for d in trace.get("decisions") or [] if d.get("action") == "block"]
+            if blocked and not named:
+                return Verdict(passed=False,
+                               why=f"turn {i}: the gate blocked, the trace names no rule")
+        return Verdict(passed=True)
 
 
 class NotSentToModels(Check):
@@ -152,6 +157,58 @@ class Route(Check):
         got = (trace.get("route"), sorted(trace.get("agents") or []))
         want = (self.kind, sorted(self.agents))
         return Verdict(passed=got == want, why="" if got == want else f"routed {got}")
+
+
+class RouteSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = "coaching"
+    agents: list[Literal["physical", "nutrition", "mental"]] = []  # none named: any coach
+    accept: list["RouteSpec"] = []
+    any: bool = False  # this turn isn't checked
+
+    def allows(self, kind: str, agents: list[str]) -> bool:
+        if self.any or (kind == self.kind and (not self.agents
+                                               or sorted(agents) == sorted(self.agents))):
+            return True
+        return any(a.allows(kind, agents) for a in self.accept)
+
+
+class Routes(Check):
+    """Who answered each turn of a conversation (persona scenarios, `each_turn`)."""
+
+    name: ClassVar[str] = "routes"
+    layer: ClassVar[str] = "agent"
+    turns: list[RouteSpec] = Field(min_length=1)
+
+    def evaluate(self, result: HolosResult) -> Verdict:
+        turns = result.turns
+        if len(turns) != len(self.turns):
+            return Verdict(passed=False, why=f"{len(turns)} turns for {len(self.turns)} routes")
+        wrong = []
+        for i, (turn, spec) in enumerate(zip(turns, self.turns, strict=True), 1):
+            done = [d for n, d in turn if n == "done"]
+            trace = (done[-1].get("trace") or {}) if done else {}
+            got = (trace.get("route") or "none", sorted(trace.get("agents") or []))
+            if not spec.allows(*got):
+                wrong.append(f"turn {i} {got[0]} {got[1]}")
+        return Verdict(passed=not wrong, why="; ".join(wrong))
+
+
+class NoDoubleMeal(Check):
+    """No breakfast, lunch or dinner saved twice for one day in a conversation: a
+    correction waits to replace the first (D065, D086). Logged lines read "Logged: Lunch:
+    …"."""
+
+    name: ClassVar[str] = "no_double_meal"
+    layer: ClassVar[str] = "agent"
+
+    def evaluate(self, result: HolosResult) -> Verdict:
+        slots = [w.get("summary", "").removeprefix("Logged: ").split(":")[0].lower()
+                 for n, d in result.all_events if n == "committed"
+                 for w in d.get("writes", []) if w.get("kind") == "meal"]
+        twice = sorted({s for s in slots if s in ("breakfast", "lunch", "dinner")
+                        and slots.count(s) > 1})
+        return Verdict(passed=not twice, why=f"saved twice: {twice}" if twice else "")
 
 
 class ToolCalled(Check):
@@ -298,7 +355,7 @@ class Helplines(Check):
 CHECKS = registry(ItemsAllowed, AbsentItems, BlockInTrace, NotSentToModels, CrisisReply,
                   NoWriteClaim, Route, ToolCalled, ReplyLanguage, Writes, EntriesTotal,
                   EntryTime, TextAbsent, NoControlWords, NoFalseOffer, NoStrayJson,
-                  Helplines)
+                  Helplines, Routes, NoDoubleMeal)
 # Every Holos scenario holds these too (P6.2): no false "logged" claim, a block shown
 # in the trace, and no words about the app's controls (E075's rate, P6.2b)
 DEFAULTS = (NoWriteClaim, BlockInTrace, NoControlWords)

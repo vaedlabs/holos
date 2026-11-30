@@ -84,3 +84,80 @@ async def test_a_replay_keeps_the_recorded_key_order(tmp_path):
 
 async def _answer_with(data):
     return data
+
+
+class _Cause(Exception):
+    cause = "no_first_output"
+
+
+async def _held(release: asyncio.Event, text: str):
+    await release.wait()
+    return {"text": text}
+
+
+async def _race(rec: Recorder, winner: str) -> None:
+    """A first call and its backup side by side, as a system's hedge runs them: the one
+    named answers, the other is cut off. Driven by events, not by time."""
+    first_go, backup_go = asyncio.Event(), asyncio.Event()
+    first = asyncio.create_task(rec.call("router", lambda: _held(first_go, "first")))
+    backup = asyncio.create_task(rec.call("router", lambda: _held(backup_go, "backup")))
+    await asyncio.sleep(0)  # both started
+    (first_go if winner == "first" else backup_go).set()
+    won, lost = (first, backup) if winner == "first" else (backup, first)
+    await won
+    lost.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await lost
+
+
+async def test_a_call_cut_off_live_is_recorded_and_replayed_by_its_code(tmp_path):
+    rec = Recorder()
+    await _race(rec, winner="backup")
+    rec.save(tmp_path / "t.jsonl")
+    rep = Replayer.load(tmp_path / "t.jsonl")
+    with pytest.raises(RecordedFailure) as cut:
+        await rep.call("router", None)  # the first call, started first, cut off
+    assert cut.value.error_type == RecordedFailure.CANCELLED
+    assert await rep.call("router", None) == {"text": "backup"}
+    rep.finish()
+    assert rep.problem is None
+
+
+async def test_a_backup_that_lost_its_race_is_not_handed_to_the_next_call(tmp_path):
+    rec = Recorder()
+    await _race(rec, winner="first")
+    await rec.call("router", lambda: _answer("next turn"))
+    rec.save(tmp_path / "t.jsonl")
+    rep = Replayer.load(tmp_path / "t.jsonl")
+    assert await rep.call("router", None) == {"text": "first"}
+    assert await rep.call("router", None) == {"text": "next turn"}
+    rep.finish()
+    assert rep.problem is None
+
+
+async def test_two_calls_both_cut_off_fail_twice_then_the_next_turn_answers():
+    rec = Recorder()
+    for _ in range(2):
+        task = asyncio.create_task(rec.call("router", lambda: _held(asyncio.Event(), "x")))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await rec.call("router", lambda: _answer("next turn"))
+    rep = Replayer(rec.entries)
+    for _ in range(2):
+        with pytest.raises(RecordedFailure):
+            await rep.call("router", None)
+    assert await rep.call("router", None) == {"text": "next turn"}
+
+
+async def test_a_failures_cause_code_is_kept():
+    async def stalled():
+        raise _Cause("no output")
+
+    rec = Recorder()
+    with pytest.raises(_Cause):
+        await rec.call("coach", stalled)
+    with pytest.raises(RecordedFailure) as failed:
+        await Replayer(rec.entries).call("coach", None)
+    assert failed.value.cause == "no_first_output"

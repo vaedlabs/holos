@@ -39,6 +39,11 @@ def running() -> int:
     return len(_running)
 
 
+def tasks() -> set[asyncio.Task]:
+    """The requests running now, to wait on their ending rather than poll for it."""
+    return set(_running)
+
+
 def spawn(coro) -> asyncio.Task:
     task = asyncio.get_running_loop().create_task(coro)
     _running.add(task)

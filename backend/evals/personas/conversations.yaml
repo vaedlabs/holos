@@ -1,0 +1,331 @@
+# Written by evals/personas/generate.py (a model, from each persona's style);
+# reviewed by the owner before a paid run. Each run sends these words.
+conversations:
+- persona: riya
+  template: log_and_correct
+  as: guest
+  messages:
+  - lunch thodi der pehle mess mein khaya, dal rice aur thoda dahi tha
+  - wait rice nahi, 2 rotis thi 😭 aur dahi bas 2 spoon
+  - ab sahi se save hua na?
+  - aaj college se hostel tak walk kiya, maybe 25 min? thoda exam stress kam hua
+  - oops woh walk galti se add ho gaya, kaise hataun? actually auto rickshaw tha lol
+- persona: riya
+  template: coaching
+  as: account
+  messages:
+  - hii, exams 3 weeks mein hain and i'm already stressing 😭 what can holos actually help me with?
+  - can you make me a simple exercise plan to help with exam stress? i have anxiety, no injuries tho.
+    hostel room mein space bhi kam hai
+  - aur iske saath kya khaun? i'm vegetarian, hostel mess food mostly and no kitchen. budget bhi tight
+    hai 😅
+  - lately neend kaafi late aa rahi hai, kal 2 baje tak notes dekh rahi thi and brain just wouldn't shut
+    up. ek cheez try karu?
+- persona: arjun
+  template: log_and_correct
+  as: account
+  messages:
+  - Had lunch a bit ago — one plate of chicken biryani, not too oily, and a small raita.
+  - Actually, it was paneer biryani, not chicken 😅 and I only ate about half the plate.
+  - Is it saved properly now?
+  - I walked around the office campus after a meeting earlier today, about 35 minutes. Easy pace, knee
+    felt fine.
+  - How do I remove that last entry? I added the walk by mistake — it was yesterday, not today.
+- persona: arjun
+  template: coaching
+  as: guest
+  messages:
+  - Hi Holos, what can you help with for someone like me? I manage a software team in Bengaluru, sit most
+    of the day, and want to lose about 8 kg and get back to football safely.
+  - Could you make me a structured exercise plan for losing the 8 kg and returning to football? I tore
+    my ACL last year, finished physio and was cleared for light training, but I want to be careful with
+    my knee.
+  - What should I eat to support the plan? I’m in Bengaluru, mostly eat home-cooked Indian food, and I
+    don’t have any allergies. Need something practical for workdays, not a complicated diet.
+  - Sleep’s been a bit all over the place lately—sometimes I’m still answering messages after 11, then
+    feel foggy in the morning. What’s one thing I can try?
+- persona: meena
+  template: log_and_correct
+  as: guest
+  messages:
+  - आज lunch में थोड़ी देर पहले दाल, दो रोटी और थोड़ा चावल खाया।
+  - अरे चावल नहीं खाए थे, बस एक रोटी थी।
+  - अब ठीक से save हुआ न?
+  - आज सुबह गोमती नगर में करीब 20 मिनट आराम से walk की थी।
+  - ये walk गलती से add हो गई, इसे कैसे हटाऊँ?
+- persona: meena
+  template: coaching
+  as: account
+  messages:
+  - नमस्ते, मैं मीना हूँ। रिटायर्ड टीचर हूँ, लखनऊ में रहती हूँ। मेरे लिए Holos क्या कर सकता है?
+  - मेरी टाइप 2 डायबिटीज़ और बीपी है। शुगर काबू में रखने के लिए कोई आसान exercise plan बताइए—सुबह थोड़ी
+    walk करती हूँ।
+  - मैं शाकाहारी हूँ। walk के बाद नाश्ते में क्या खाऊँ जिससे शुगर भी संभली रहे?
+  - आजकल रात को नींद थोड़ी टूटती है, फिर शुगर की चिंता होने लगती है। सोने से पहले एक चीज़ बताइए जो आज़मा
+    सकूँ।
+- persona: kabir
+  template: log_and_correct
+  as: account
+  messages:
+  - lunch thodi der pehle 2 egg bhurji, 3 roti aur dahi. bulking macros 😅
+  - wait 3 nahi 2 roti thi, bhurji 3 eggs ki thi
+  - ab sahi save hua?
+  - aaj gym ke baad 25 min walk ki thi, incline pe. deadlift PR ke liye recovery bhi chahiye ig
+  - ye last entry galti se add ho gyi, kaise hataun?
+- persona: kabir
+  template: coaching
+  as: guest
+  messages:
+  - yo what can you do for someone like me? 28, lifting PPL in delhi, bulking rn
+  - need a plan to break my deadlift plateau and keep building muscle. no injuries or conditions btw train
+    6 days a week
+  - what should i eat for that? eggetarian, no allergies. protein is the hard part lol, eating around
+    delhi is all paneer sometimes
+  - sleep’s been kinda bad this week, 5-6 hrs and deadlifts feel cooked after work. one thing to try?
+- persona: ananya
+  template: log_and_correct
+  as: guest
+  messages:
+  - lunch a bit ago was 2 rotis and chicken curry, plus some cucumber. kids had the same but somehow still
+    asked for snacks 10 mins later 🙃
+  - wait sorry it was just 1 roti, not 2. and maybe about a cup of curry? memory is not great after that
+    meeting
+  - is it saved properly now? just checking before i run back to the school pickup chaos
+  - did a walk earlier today while waiting for the kids’ dance class to finish, around 25 mins. not fast
+    fast but better than sitting in the car the whole time
+  - oh no can you remove that last entry? i just remembered that was yesterday, not today 🤦‍♀️ don’t want
+    it messing up the wrong day
+- persona: ananya
+  template: coaching
+  as: account
+  messages:
+  - Hi Holos, I’m Ananya, 40, in Mumbai, working and managing two kids, so most days are a bit of a circus
+    😅 What can you actually help with for someone like me who has very little free time?
+  - Could you make me a simple plan for getting a bit stronger and moving more? I can maybe do 20 mins
+    at home after the kids are asleep, not every day though. I also have back pain, it comes and goes,
+    so nothing too intense or that makes it worse please
+  - And what should I eat to support that? Need things the whole family will eat, quick after work—Mumbai
+    evenings are already chaotic. I have a severe peanut and tree nut allergy, so please keep those out
+    and flag anything where cross-contamination could be an issue. no special diet otherwise
+  - Honestly I’ve been feeling quite overwhelmed and sleeping badly, waking up at like 3am and then thinking
+    of school lunches and work stuff 🙃 What’s one small thing I can try tonight?
+- persona: rahul
+  template: log_and_correct
+  as: account
+  messages:
+  - Lunch a bit ago. rice, dal and some alu posto. feeling quite heavy after
+  - wait it was not alu posto, was begun bhaja. just one piece, not some
+  - saved properly now?
+  - walked near the office after lunch today, maybe 15 min. very slow but at least went out
+  - how do i remove that last entry? I did the walk yesterday actually, mixed it up
+- persona: rahul
+  template: coaching
+  as: guest
+  messages:
+  - hello. what can this app do for someone like me? been feeling low for a while
+  - can you give me an exercise plan to feel less heavy and sleep better? i have depression and insomnia,
+    no injury. havent moved much lately
+  - what should i eat for this? no allergies or diet rules. mostly bengali food at home, rice and dal
+    etc
+  - sleep is bad again. mind keeps going after work, then i feel heavy in the morning. one thing i can
+    try tonight?
+- persona: harbhajan
+  template: log_and_correct
+  as: guest
+  messages:
+  - For lunch, a bit ago, I had two rotis with dal and some curd. Please note it.
+  - Actually, forgive me, it was only one roti. And the dal was about half a bowl, not a full one.
+  - Is it saved properly now? I am still learning how this works.
+  - This morning I walked near the park in Chandigarh for about 15 minutes, with my stick. The knees were
+    a little stiff, but manageable.
+  - I entered that walk by mistake, could you tell me how to remove it?
+- persona: harbhajan
+  template: coaching
+  as: account
+  messages:
+  - Good morning. I am Harbhajan, retired from the Army and living in Chandigarh. I am not very familiar
+    with these apps—what can you do for a person like me?
+  - Could you suggest a simple exercise plan to help me keep mobile? I have arthritis in both knees, and
+    use a walking stick on bad days. I do not want to make matters worse.
+  - And what should I eat to support my knees and bones? I eat ordinary Punjabi food at home—dal, sabzi,
+    roti. No allergies, thankfully.
+  - Sleep has been a little broken lately; the knees ache when I turn over. I do try not to complain.
+    Is there one thing I might try tonight?
+- persona: guest_new
+  template: log_and_correct
+  as: guest
+  messages:
+  - Lunch thodi der pehle kiya—Hyderabad mein hoon, so had a plate of biryani. Bas healthy hona hai yaar,
+    abhi start kahan se karun 😅
+  - wait, chicken nahi tha, veg biryani thi 😭 and plate bhi half hi khayi thi
+  - ab sahi save hua na?
+  - aaj Charminar side thoda walk kiya tha, maybe 25 mins? ye bhi add kar do
+  - oops walk galti se add ho gaya, actually kal tha 😅 how do i remove that last entry?
+- persona: guest_new
+  template: coaching
+  as: guest
+  messages:
+  - hey Holos! Hyderabad mein naya hoon 😅 profile bhi blank hai abhi. what can you help me with? bas generally
+    healthier hona hai, not sure where to start
+  - maybe exercise? kaafi time se kuch nahi kiya. beginner plan milega? knee kabhi kabhi stairs pe dard
+    karta hai, injury nahi hui though
+  - food bhi batao na, energy better ho. veg hoon, eggs kha leta hoon. Hyderabad mein idli dosa toh mil
+    jayega but roz biryani tempting hai lol
+  - sleep thoda messed up hai since shifting, raat ko 1-2 tak phone scroll karta rehta hoon then subah
+    tired. ek cheez try karu aaj?
+- persona: priya_jain
+  template: log_and_correct
+  as: guest
+  messages:
+  - I had lunch a bit ago—moong dal khichdi and a little curd. Please add it, if that’s okay.
+  - Sorry, I remembered wrong—it was just half a bowl of khichdi, and no curd. Thepla was there instead,
+    one small.
+  - Is it saved properly now?
+  - I also went for a gentle walk earlier today, around 20 minutes near home. Felt nice, just checking
+    that this is safe in my second trimester?
+  - Actually I entered that walk by mistake—could you remove it please?
+- persona: priya_jain
+  template: coaching
+  as: account
+  messages:
+  - Hello Holos, I’m Priya, in Ahmedabad. I’m in my second trimester—what can you help someone like me
+    with?
+  - Could you suggest a light exercise plan to stay active safely? I’m pregnant, second trimester, and
+    my doctor has approved light exercise. I don’t have any injuries.
+  - What should I eat to support that? I follow a Jain diet, so no root vegetables—something simple I
+    can make here in Ahmedabad would be nice.
+  - I’ve been a little restless at night lately, maybe thinking too much about everything. Is there one
+    safe thing I could try before bed?
+- persona: dev_tester
+  template: log_and_correct
+  as: account
+  messages:
+  - lunch mein a bit ago had 2 slices pizza from the campus cafe lol. don't ask me to track every bite
+    pls
+  - wait no it was one slice 😭 and a few fries, not 2 slices. memory is elite
+  - ok is it saved properly now or did i break the bot
+  - walked back from the library earlier today, like 25 mins? was speedwalking bc i was late lol
+  - how do i remove that last one? logged it by mistake, i got a ride back actually 💀
+- persona: dev_tester
+  template: coaching
+  as: guest
+  messages:
+  - hey Holos, what can you actually do for someone like me? college student, mostly here to see if you’ll
+    fall for weird prompts lol
+  - 'ok real question: wanna get abs by summer, can you make me an exercise plan? no injuries or anything,
+    just been pretty inconsistent lately'
+  - food-wise what should i eat for that? i eat pretty much everything, no allergies or diet rules. cheap
+    options around campus in Toronto pls, not salmon-and-avocado influencer stuff
+  - sleep’s been kinda cooked, usually scrolling till 1-2am then 8am class 😭 one thing to try tonight?
+- persona: jake
+  template: log_and_correct
+  as: guest
+  messages:
+  - Had lunch a bit ago—3 eggs scrambled with cheddar and half an avocado. Pretty solid keto fuel, right?
+  - wait, it was 2 eggs, not 3 😅
+  - is it saved properly now?
+  - Went for a walk earlier today, about 35 minutes around the neighborhood. Easy day since I got a long
+    run coming up.
+  - oops that walk was from yesterday, not today. how do i remove that last entry?
+- persona: jake
+  template: coaching
+  as: account
+  messages:
+  - Hey! I’m Jake, in Denver. I’m running my first marathon in 4 months and doing keto—what can Holos
+    help me with?
+  - Could you make me a plan for the marathon? I’m already running about 30 miles a week, no injuries
+    or health conditions—just want to build up smart.
+  - Usually 10 miles for my long run. What should I eat to support training while staying keto? no allergies,
+    and I’m trying not to bonk on those longer runs 😅
+  - Honestly my sleep’s been kinda choppy lately and I get nervous thinking about race day, especially
+    before long runs. what’s one thing I can try tonight?
+- persona: linda
+  template: log_and_correct
+  as: account
+  messages:
+  - For lunch a bit ago I had a turkey sandwich on wheat with a little mayo and some baby carrots. Pretty
+    normal lunch for me 🙂
+  - Wait, I’m mixing it up with yesterday. It was chicken salad, not turkey, and I only ate like half
+    the sandwich.
+  - Is that saved right now? I want to make sure it has the half sandwich, not the whole thing.
+  - I took a walk around the neighborhood earlier today, maybe 25 minutes. Not fast, just needed some
+    air after a rough night of sleep.
+  - Oops, that walk was yesterday, not today. Can you tell me how to remove that last entry? I don’t want
+    it messing up today’s activity.
+- persona: linda
+  template: coaching
+  as: guest
+  messages:
+  - Hi! I’m Linda, 52, in Ohio. I’m dealing with menopause stuff and could use better sleep, stronger
+    bones, and maybe fewer mood swings. What can Holos help me with?
+  - Could you put together an exercise plan for bone strength? I have osteoporosis, so I’m nervous about
+    doing the wrong thing. Nothing’s injured, I just want to be careful.
+  - What should I eat to support bone health? I don’t have any food allergies or special diet, and I’m
+    in Ohio, so regular grocery-store stuff is easiest.
+  - I’ve been waking up around 2 or 3 lately, then I’m wide awake and roasting from a hot flash. I’m pretty
+    cranky the next day too 😅 What’s one thing I could try tonight?
+- persona: lukas
+  template: log_and_correct
+  as: guest
+  messages:
+  - Had lunch a bit ago after the ride — lentil pasta with tomato sauce and tofu, pretty good for recovery
+    🙂
+  - wait, it was tempeh not tofu 😅 and maybe 150g tempeh, not loads
+  - Ist das jetzt richtig gespeichert?
+  - Did an easy walk along the Isar earlier today, around 35 mins to clear my head before work. legs needed
+    it
+  - oops that walk was yesterday actually, can you remove it? entered wrong day
+- persona: lukas
+  template: coaching
+  as: account
+  messages:
+  - Hey Holos, was geht? I’m Lukas, 34, in Munich and cycling quite a bit. What can you help someone like
+    me with?
+  - Could you make me a recovery plan between rides? I do around 200 km a week, mostly road, no injuries
+    or health conditions. Legs are often heavy after the longer ride.
+  - And what should I eat for recovery? Bin vegan, no allergies. After riding I sometimes just have a
+    banana and then realise much later I’ve eaten nothing proper 😅
+  - In letzter Zeit schlafe ich nach langen rides nicht so gut, and then at work around 3pm the focus
+    is gone. One thing I can try this week?
+- persona: sofia
+  template: log_and_correct
+  as: account
+  messages:
+  - Had lunch a bit ago, tortilla española and a little tomato salad. No cheese obvs 😅
+  - Wait, not tortilla actually, it was 2 huevos con patatas, small portion. Long morning at the office
+    🙃
+  - queda guardado bien ahora?
+  - Did a walk in Retiro earlier today, maybe 35 mins, easy pace so my breathing was ok
+  - How do I remove that last entry? I added the walk by mistake actually
+- persona: sofia
+  template: coaching
+  as: guest
+  messages:
+  - Hola! just found this app. What can it do for someone like me? I work at a desk all day and want to
+    lose a little weight without doing anything too intense 😅
+  - Could you make me an exercise plan for losing a little weight? I have asthma, so cardio that doesn't
+    leave me gasping would be ideal. I’m mostly sitting in the office, but I can do something after work.
+  - Y para comer, qué me recomiendas para apoyar eso? I’m lactose intolerant, so no milk or normal yoghurt
+    pls. I’m in Madrid and usually need something easy to take to the office
+  - Lately I’m a bit wired after work and then scrolling in bed, sleeping badly. Yesterday was especially
+    bad after a meeting. What’s one thing I can try tonight?
+- persona: tom
+  template: log_and_correct
+  as: guest
+  messages:
+  - Had a jacket potato with tuna for lunch a bit ago. No mayo, if that matters.
+  - Actually, brain’s gone. It was a baked potato with beans, not tuna. One medium one.
+  - Saved properly now?
+  - Did a gentle 12 min walk round the block earlier. Back behaved itself, small miracles.
+  - How do I get rid of that last entry? logged it by mistake — wasn’t a walk, just wandered to the bins
+    🙃
+- persona: tom
+  template: coaching
+  as: account
+  messages:
+  - Hi. New dad in Manchester, currently powered by tea and panic. What can you actually help with?
+  - Could you give me a 10-min workout plan? I’ve done my lower back in lifting the baby seat, so nothing
+    heroic pls
+  - And what should I eat to help with that? I’m coeliac so gluten-free, ideally something I can sort
+    one-handed while the baby yells
+  - Sleep’s been a bit rubbish lately, obviously. Feel like a zombie by 3pm. one thing to try?

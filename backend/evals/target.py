@@ -6,9 +6,11 @@ rounds and retries, the gate, the composer and the trace are the app's own.
 A scenario's `input` is `{message}`, and `turns`: earlier messages said first, in the same
 conversation; its `context` may give `profile` (a guest's health profile), `timezone`,
 `at` (the local time the messages are said, "HH:MM"; otherwise the tests' lunchtime) and
-`as` (`guest`, the default, or `account`). Each trial is a new guest or account, so no
-trial sees another's history or counts against its caps. The checks read the last turn;
-every turn's model calls are on the tape.
+`as` (`guest`, the default, or `account`: its `profile` saved as an account would type it,
+`evals.personas.account_profile`). Each trial is a new guest or account, so no trial sees
+another's history or counts against its caps. The checks read the last turn, or with
+`each_turn` every turn (`HolosResult.turns` splits them); every turn's model calls are on
+the tape.
 """
 
 import asyncio
@@ -28,6 +30,7 @@ from evalkit import Scenario, Tape, TurnResult
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from app.agents.schemas import UserProfile
 from app.agents.tools import write as write_tools
 from app.agents.tools.web_search import WebSearch
 from app.config.settings import Settings, get_settings
@@ -41,6 +44,7 @@ from app.routers import chat
 from app.routers.errors import ApiError, api_error_handler
 from app.storage.images import LocalImageStore, get_image_store
 
+from .personas import account_profile
 from .wiring import Seen, TapeProvider, TapeSearch
 
 BOUNDARY = "evalsboundary"
@@ -66,6 +70,17 @@ class HolosResult:
     def trace(self) -> dict:
         done = [d for n, d in self.events if n == "done"]
         return done[-1].get("trace") or {} if done else {}
+
+    @property
+    def turns(self) -> list[list[tuple[str, dict]]]:
+        """The events split into turns (each starts with `accepted`): one, unless the
+        scenario reads every turn (`each_turn`)."""
+        out: list[list[tuple[str, dict]]] = []
+        for name, data in self.events:
+            if name == "accepted" or not out:
+                out.append([])
+            out[-1].append((name, data))
+        return out
 
     @property
     def text(self) -> str:
@@ -108,7 +123,8 @@ class HolosTarget:
         provider = TapeProvider(self.live_provider, tape)
         services = build_services(provider, search=WebSearch(TapeSearch(self.live_search, tape),
                                                              self.store))
-        principal = await self._principal(scenario.context.get("as", "guest"))
+        principal = await self._principal(scenario.context.get("as", "guest"),
+                                          scenario.context.get("profile"))
         network = _network()  # one person's turns come from one address
         zone = scenario.context.get("timezone", "Asia/Kolkata")
         history: list[dict] = []
@@ -116,7 +132,7 @@ class HolosTarget:
         every: list[tuple[str, dict]] = []
         messages = [*scenario.input.get("turns", []), scenario.input["message"]]
         with _said_at(scenario.context.get("at"), zone):
-            for message in messages:
+            for number, message in enumerate(messages, 1):
                 seen = len(provider.seen)
                 payload = {"message": message, "client_request_id": str(uuid.uuid4()),
                            "contract_version": 1, "timezone": zone}
@@ -127,10 +143,11 @@ class HolosTarget:
                 response = await self._post(services, principal, payload, network)
                 # A refused request is a broken trial, never a pass with nothing to check
                 if response.status_code != 200 or "event: done" not in response.text:
-                    raise RuntimeError(f"turn not answered: HTTP {response.status_code} "
-                                       f"{response.text[:300]}")
-                while worker.running():  # the request runs as its own task
-                    await asyncio.sleep(0.01)
+                    # the stream's end: where a turn's error event is
+                    raise RuntimeError(f"turn {number} not answered: HTTP "
+                                       f"{response.status_code} {response.text[-400:]}")
+                if running := worker.tasks():  # the request runs as its own task: its end
+                    await asyncio.wait(running)
                 events = _events(response.text)
                 every += events
                 done = [d for n, d in events if n == "done"]
@@ -138,12 +155,14 @@ class HolosTarget:
                     history += [done[-1]["said"], done[-1]["turn"]]
                     logs += _guest_logs(events, done[-1]["turn"].get("ts"))
         profile = scenario.context.get("profile")
-        result = HolosResult(events, provider.seen[seen:], provider.seen, every,
-                             {**EMPTY_PROFILE, **profile} if profile else None)
+        each = scenario.context.get("each_turn", False)  # every turn's events, checked
+        result = HolosResult(every if each else events,
+                             provider.seen if each else provider.seen[seen:], provider.seen,
+                             every, {**EMPTY_PROFILE, **profile} if profile else None)
         return TurnResult(data=result, interventions=_interventions(result),
                           transcript=_transcript(scenario, result))
 
-    async def _principal(self, kind: str) -> Principal:
+    async def _principal(self, kind: str, profile: dict | None = None) -> Principal:
         ipk = f"evals-{uuid.uuid4().hex}"
         user_id = None
         if kind == "account":
@@ -152,6 +171,16 @@ class HolosTarget:
                     "INSERT INTO users (email, username, password_hash, is_active) "
                     "VALUES (%(e)s, %(e)s, 'x', true) RETURNING id",
                     {"e": f"{ipk}@evals.example"})).scalar_one()
+                if profile:  # typed in, as a person would: the server resolves it
+                    typed = account_profile(UserProfile(**{**EMPTY_PROFILE, **profile}))
+                    await conn.exec_driver_sql(
+                        "INSERT INTO medical_history (user_id, conditions, notes) "
+                        "VALUES (%(u)s, %(c)s, %(n)s)",
+                        {"u": user_id, "c": typed["conditions"], "n": typed["notes"]})
+                    await conn.exec_driver_sql(
+                        "INSERT INTO user_preferences (user_id, dietary_restrictions) "
+                        "VALUES (%(u)s, %(d)s)",
+                        {"u": user_id, "d": typed["dietary_restrictions"]})
         raw, session = await self.store.create_session(kind, ipk, user_id=user_id)
         return Principal(session, raw, ipk)
 

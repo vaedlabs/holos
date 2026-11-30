@@ -3,6 +3,7 @@ checks, labelled pass or fail with a note. Labels go to `labels.jsonl` beside th
 which a model judge, if one is ever built, is checked against (E086).
 
     cd backend && python -m evals.review            # http://127.0.0.1:8765
+                                                    # /personas: the persona messages
 
 Standard library only; it listens on this machine alone. A label names the trial's
 transcript by hash, so a trial recorded again shows as not yet labelled.
@@ -10,11 +11,14 @@ transcript by hash, so a trial recorded again shows as not yet labelled.
 
 import argparse
 import hashlib
+import html
 import json
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from .personas import conversations, personas
 
 HERE = Path(__file__).parent
 RESULTS = HERE / "results.json"
@@ -71,12 +75,33 @@ def save_label(body: dict, labels_path: Path | None = None,
     return label
 
 
+def personas_page() -> str:
+    """Each persona conversation's messages, as they will be sent, under who says them."""
+    people = personas()
+    parts = []
+    for c in conversations():
+        p = people[c["persona"]]
+        items = "".join(f"<li>{html.escape(m)}</li>" for m in c["messages"])
+        parts.append(f"<section><h2>{html.escape(p.who)}</h2><p class=meta>"
+                     f"{html.escape(c['template'])} · {html.escape(c['as'])} · "
+                     f"{html.escape(p.style)}</p><ol>{items}</ol></section>")
+    return ("<!doctype html><meta charset=utf-8><title>Persona messages</title><style>"
+            "body{font:15px/1.5 system-ui;max-width:860px;margin:2rem auto;padding:0 16px;"
+            "background:#fff;color:#111}h2{font-size:1rem;margin:1.6rem 0 .2rem}"
+            ".meta{color:#555;margin:0 0 .4rem}li{margin:.3rem 0}"
+            "@media(prefers-color-scheme:dark){body{background:#111;color:#eee}"
+            ".meta{color:#aaa}}</style>"
+            f"<h1>Persona messages ({len(parts)} conversations)</h1>" + "".join(parts))
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 (http.server's name)
         if self.path == "/":
             self._send(HTTPStatus.OK, PAGE.encode(), "text/html; charset=utf-8")
         elif self.path == "/trials":
             self._json(HTTPStatus.OK, trials())
+        elif self.path == "/personas":  # the generated messages, for the owner (P6.2c 3-a)
+            self._send(HTTPStatus.OK, personas_page().encode(), "text/html; charset=utf-8")
         else:
             self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 

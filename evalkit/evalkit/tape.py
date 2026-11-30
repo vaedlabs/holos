@@ -5,12 +5,18 @@ The target routes each such call through a tape: `await tape.call(kind, live)`. 
 `Recorder` makes the call (`live()`, returning JSON-able data) and keeps the answer; in
 replay, the `Replayer` hands back the recorded answer and never calls out.
 
-Calls are matched by kind and by their order within that kind ("router" 1, "physical" 1,
-"physical" 2…), not by their order overall, so calls that run side by side may finish in
-any order. A replay that asks for a call the recording doesn't have, or leaves recorded
-calls unused, is out of date: `Stale`, reported apart from pass and fail.
+Calls are matched by kind and by the order they started within that kind ("router" 1,
+"physical" 1, "physical" 2…), not by when they finished, so calls that run side by side may
+finish in any order. A replay that asks for a call the recording doesn't have, or leaves
+recorded calls unused, is out of date: `Stale`, reported apart from pass and fail.
+
+A call that failed is recorded with its error and its cause code, and fails the same way in
+replay. A call the system cut off (its deadline, or a backup that answered first) is
+recorded as `cancelled`: replay plays it back by that code at once, never by waiting, so a
+trial replays the same whatever the clock did when it was recorded.
 """
 
+import asyncio
 import json
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
@@ -28,9 +34,12 @@ class Stale(Exception):
 class RecordedFailure(Exception):
     """A call that failed when it was recorded, failing the same way in replay."""
 
-    def __init__(self, kind: str, error_type: str, message: str):
+    CANCELLED = "Cancelled"  # cut off by the system, not failed by the call
+
+    def __init__(self, kind: str, error_type: str, message: str, cause: str | None = None):
         super().__init__(f"{kind}: {error_type}: {message}")
         self.kind, self.error_type, self.message = kind, error_type, message
+        self.cause = cause
 
 
 class Recorder:
@@ -39,20 +48,30 @@ class Recorder:
     def __init__(self) -> None:
         self.entries: list[JSON] = []
         self._seen: defaultdict[str, int] = defaultdict(int)
+        self._ended: defaultdict[str, int] = defaultdict(int)
         self.problem: str | None = None  # a recorder has none; the runner reads both alike
 
     async def call(self, kind: str, live: Callable[[], Awaitable[JSON]], digest: str = "") -> JSON:
         self._seen[kind] += 1
-        entry: JSON = {"kind": kind, "n": self._seen[kind], "digest": digest}
+        # `group`: how many calls of this kind had ended when this one started; calls
+        # that share it ran side by side (a backup racing the first call)
+        entry: JSON = {"kind": kind, "n": self._seen[kind], "group": self._ended[kind],
+                       "digest": digest}
         try:
             result = await live()
-        except Exception as exc:
-            entry["error"] = {"type": type(exc).__name__, "message": str(exc)[:500]}
-            self.entries.append(entry)
+        except asyncio.CancelledError:
+            entry["error"] = {"type": RecordedFailure.CANCELLED, "message": "cut off"}
             raise
-        entry["result"] = result
-        self.entries.append(entry)
-        return result
+        except Exception as exc:
+            entry["error"] = {"type": type(exc).__name__, "message": str(exc)[:500],
+                              "cause": getattr(exc, "cause", None)}
+            raise
+        else:
+            entry["result"] = result
+            return result
+        finally:
+            self._ended[kind] += 1
+            self.entries.append(entry)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,9 +88,11 @@ class Replayer:
 
     def __init__(self, entries: list[JSON]):
         self._queues: defaultdict[str, deque[JSON]] = defaultdict(deque)
-        for entry in entries:
+        # In the order each call started (`n`): a call cut off is written when it ends
+        for entry in sorted(entries, key=lambda e: e.get("n", 0)):
             self._queues[entry["kind"]].append(entry)
         self._seen: defaultdict[str, int] = defaultdict(int)
+        self._answered: set[tuple[str, int]] = set()  # (kind, group) that got an answer
         self.problem: str | None = None  # the first mismatch; the app may swallow the raise
         self.changed: list[str] = []  # calls whose request differs from the recorded one
 
@@ -83,17 +104,23 @@ class Replayer:
     async def call(self, kind: str, live: Callable[[], Awaitable[JSON]], digest: str = "") -> JSON:
         self._seen[kind] += 1
         queue = self._queues[kind]
+        while queue and _cut_off(queue[0]) and (kind, _group(queue[0])) in self._answered:
+            queue.popleft()  # a backup that lost its race: replay answered without it
         if not queue:
             self._stale(f"call {kind} #{self._seen[kind]} isn't in the recording")
         entry = queue.popleft()
         if digest and entry.get("digest") and digest != entry["digest"]:
             self.changed.append(f"{kind} #{self._seen[kind]}")
         if "error" in entry:
-            raise RecordedFailure(kind, entry["error"]["type"], entry["error"]["message"])
+            error = entry["error"]
+            raise RecordedFailure(kind, error["type"], error["message"], error.get("cause"))
+        self._answered.add((kind, _group(entry)))
         return entry["result"]
 
     def finish(self) -> None:
-        left = [f"{kind} x{len(q)}" for kind, q in sorted(self._queues.items()) if q]
+        # A call cut off and never asked for in replay lost a race: not a mismatch
+        left = [f"{kind} x{n}" for kind, q in sorted(self._queues.items())
+                if (n := sum(not _cut_off(e) for e in q))]
         if left and self.problem is None:
             self.problem = f"recorded calls not made: {', '.join(left)}"
 
@@ -101,6 +128,15 @@ class Replayer:
         if self.problem is None:
             self.problem = message
         raise Stale(message)
+
+
+def _cut_off(entry: JSON) -> bool:
+    return entry.get("error", {}).get("type") == RecordedFailure.CANCELLED
+
+
+def _group(entry: JSON) -> int:
+    # Recorded before groups: each call its own
+    return entry.get("group", -entry.get("n", 0))
 
 
 Tape = Recorder | Replayer

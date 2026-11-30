@@ -38,14 +38,16 @@ class Scenario(BaseModel):
     input: dict[str, Any]
     context: dict[str, Any] = {}
     expect: tuple[Check, ...] = Field(min_length=1)
+    # Its own number of live trials, else the run's: one for what code alone answers
+    # (every trial the same), more where a model decides
+    trials: int | None = Field(default=None, ge=1, le=20)
     source: str = ""  # the file it came from, for messages
 
 
 def load_scenarios(paths: Iterable[Path], checks: Mapping[str, type[Check]]) -> list[Scenario]:
     """Every scenario in the files, in order. Refuses an unknown check, a check's bad
     parameter, a missing field or an ID used twice, naming the file and the field."""
-    scenarios: list[Scenario] = []
-    seen: dict[str, str] = {}
+    sources: list[tuple[Path, list[Any]]] = []
     for path in sorted(Path(p) for p in paths):
         try:
             raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -53,6 +55,18 @@ def load_scenarios(paths: Iterable[Path], checks: Mapping[str, type[Check]]) -> 
             raise ScenarioError(f"{path}: not valid YAML: {exc}") from None
         if not isinstance(raw, list):
             raise ScenarioError(f"{path}: expected a list of scenarios")
+        sources.append((path, raw))
+    return scenarios_from(sources, checks)
+
+
+def scenarios_from(sources: Iterable[tuple[Path, list[Any]]],
+                   checks: Mapping[str, type[Check]]) -> list[Scenario]:
+    """Scenarios from entries already read, each list with where it came from (a file, or
+    a generator's output): checked as `load_scenarios` checks a file's, IDs unique across
+    all of them."""
+    scenarios: list[Scenario] = []
+    seen: dict[str, str] = {}
+    for path, raw in sources:
         for index, item in enumerate(raw):
             scenario = _scenario(path, index, item, checks)
             if scenario.id in seen:

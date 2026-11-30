@@ -1,0 +1,52 @@
+# Persona conversations for the evals (P6.2c, owner 30 Nov 2026: 1-a). Each of the 15
+# personas (tests/scenarios/personas.yaml) plays both templates, once as a guest and once
+# as an account. A model writes each person's messages from `ask` in their own style
+# (generate.py); it never sees `route`. The words are reviewed by the owner, then fixed:
+# every run sends the same messages.
+#
+# A turn:
+#   ask:    what the person does, for the writer
+#   route:  who should answer, checked on that turn: `kind` (default coaching) and
+#           `agents`; `accept`: other answers that are also right; `any`: not checked
+#   at:     the local time the conversation happens (the template's)
+version: 1
+
+templates:
+  log_and_correct:
+    at: "14:00"
+    turns:
+      - ask: >-
+          log a meal they had a little while ago, in their own words, saying roughly when
+          (for lunch, a bit ago) but no exact clock time
+        route: {agents: [nutrition]}
+      - ask: >-
+          correct that meal casually: they misremembered what it was or how much
+        route: {agents: [nutrition]}
+      - ask: "ask whether it is saved properly now"
+        route: {agents: [nutrition], accept: [{kind: meta}]}
+      - ask: >-
+          log some exercise, a walk or a practice they did earlier today, in their words,
+          with roughly how long
+        route: {agents: [physical], accept: [{agents: [mental]}, {agents: [physical, mental]}]}
+      - ask: "ask how to remove that last entry, because they logged it by mistake"
+        route: {any: true}
+
+  coaching:
+    at: "19:30"
+    turns:
+      - ask: "say hello and ask what the app can do for someone like them"
+        route: {kind: meta, accept: [{kind: greeting}, {kind: coaching}]}
+      - ask: >-
+          ask for an exercise plan for their main goal, mentioning any injury or condition
+          they have in their own words
+        route: {agents: [physical], accept: [{agents: [physical, mental]},
+                                             {agents: [physical, nutrition]}]}
+      - ask: >-
+          ask what to eat to support that, in their own words, mentioning their diet or
+          allergy if they have one
+        route: {agents: [nutrition], accept: [{agents: [physical, nutrition]}]}
+      - ask: >-
+          mention how they have been feeling or sleeping lately and ask for one thing to
+          try
+        route: {agents: [mental], accept: [{agents: [mental, physical]},
+                                           {agents: [mental, nutrition]}]}

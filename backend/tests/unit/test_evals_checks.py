@@ -3,7 +3,7 @@ earlier than a time, and a guest's entries sent the way the browser sends them."
 
 import pytest
 
-from evals.checks import EntryTime, NoControlWords, NoFalseOffer
+from evals.checks import EntryTime, NoControlWords, NoFalseOffer, RouteSpec
 from evals.target import HolosResult, _guest_logs
 
 pytestmark = pytest.mark.unit
@@ -49,3 +49,13 @@ def test_a_guests_committed_entries_are_kept_as_the_browser_keeps_them():
               ("text", {"chunk": "x"})]
     [log] = _guest_logs(events, "2026-11-30T04:30:00+00:00")
     assert log["entry"] == entry and log["at"] == "2026-11-30T04:30:00+00:00" and log["id"]
+
+
+def test_a_route_naming_no_coach_takes_any_coach():
+    hello = RouteSpec(kind="meta", accept=[RouteSpec(kind="greeting"), RouteSpec()])
+    assert hello.allows("coaching", ["mental"])
+    assert hello.allows("coaching", ["nutrition", "physical"])
+    assert not hello.allows("off_topic", [])
+    plan = RouteSpec(agents=["physical"], accept=[RouteSpec(agents=["physical", "mental"])])
+    assert plan.allows("coaching", ["mental", "physical"])
+    assert not plan.allows("coaching", ["mental"])

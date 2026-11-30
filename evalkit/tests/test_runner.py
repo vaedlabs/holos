@@ -90,6 +90,17 @@ async def test_fewer_trials_live_removes_the_older_extra_trials(tmp_path):
     assert [p.name for p in (tmp_path / "polite").glob("*.jsonl")] == ["trial-1.jsonl"]
 
 
+async def test_a_scenario_can_set_its_own_number_of_trials(tmp_path):
+    first, second = _scenarios(tmp_path)
+    once = first.model_copy(update={"trials": 1})  # what code alone answers: once
+    results = await run([once, second], ToyTarget(ToyModel([])), mode="live",
+                        recordings=tmp_path, trials=3)
+    assert [len(r.trials) for r in results] == [1, 3]
+    replay = await run([once, second], ToyTarget(ToyModel([])), mode="replay",
+                       recordings=tmp_path)
+    assert [len(r.trials) for r in replay] == [1, 3]
+
+
 async def test_the_report_has_each_table_and_the_problems(tmp_path):
     scenarios = _scenarios(tmp_path)
     results = await run(scenarios, ToyTarget(ToyModel(["hello", "darn"])), mode="live",

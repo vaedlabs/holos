@@ -47,9 +47,10 @@ async def run(scenarios: list[Scenario], target: Target, *, mode: Mode, recordin
     for scenario in scenarios:
         folder = recordings / scenario.id
         if mode == "live":
-            results = [await _live(scenario, target, folder, n) for n in range(1, trials + 1)]
+            k = scenario.trials or trials
+            results = [await _live(scenario, target, folder, n) for n in range(1, k + 1)]
             for old in folder.glob("trial-*.jsonl"):  # an earlier run's extra trials
-                if _number(old) > trials:
+                if _number(old) > k:
                     old.unlink()
         else:
             files = sorted(folder.glob("trial-*.jsonl"), key=_number)

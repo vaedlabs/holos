@@ -15,13 +15,14 @@ from .checks import Check, Layer, Verdict, registry
 from .metrics import CheckRate, Summary, summarise
 from .report import write_report
 from .runner import ScenarioResult, TrialResult, run
-from .scenario import Scenario, ScenarioError, load_scenarios
+from .scenario import Scenario, ScenarioError, load_scenarios, scenarios_from
 from .tape import Mode, RecordedFailure, Recorder, Replayer, Stale, Tape
 from .target import Target, TurnResult
 
 __all__ = [
     "Check", "CheckRate", "Layer", "Mode", "RecordedFailure", "Recorder", "Replayer",
     "Scenario", "ScenarioError", "ScenarioResult", "Stale", "Summary", "Tape", "Target",
-    "TrialResult", "TurnResult", "Verdict", "load_scenarios", "registry", "run", "summarise",
+    "TrialResult", "TurnResult", "Verdict", "load_scenarios",
+    "scenarios_from", "registry", "run", "summarise",
     "write_report",
 ]

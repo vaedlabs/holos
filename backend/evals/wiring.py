@@ -17,6 +17,7 @@ from typing import Any
 from evalkit import RecordedFailure, Tape
 from pydantic import BaseModel
 
+from app.observability.tracer import CAUSES
 from app.orchestration import logged_note
 from app.orchestration.coordinator import SUMMARY_PROMPT
 from app.providers import (
@@ -46,6 +47,16 @@ TEXT_KINDS = {SUMMARY_PROMPT: "summary", logged_note.PROMPT: "logged_note"}
 ERRORS: dict[str, type[ProviderError]] = {e.__name__: e for e in (
     RateLimited, ProviderUnavailable, ProviderTimeout, ProviderStalled, BadRequest,
     AccountFailure, NoCapacity, OverBudget, MalformedOutput)}
+
+
+def _recorded(exc: RecordedFailure, provider: str) -> ProviderError:
+    """The failure as Holos raised it live, by its recorded code. A call Holos cut off
+    is played back as its deadline at once: replay never waits on a clock."""
+    if exc.error_type == RecordedFailure.CANCELLED:
+        return ProviderTimeout("deadline reached", provider, cause="deadline_waiting")
+    error = ERRORS.get(exc.error_type, ProviderUnavailable)
+    cause = exc.cause if exc.cause in CAUSES else None
+    return error(exc.message, provider, cause=cause)
 
 
 def call_kind(system: str | None, schema: type[BaseModel] | None) -> str:
@@ -127,7 +138,7 @@ class TapeProvider:
         try:
             data = await self.tape.call(kind, live, digest(messages, system, schema, tools))
         except RecordedFailure as exc:
-            raise ERRORS.get(exc.error_type, ProviderUnavailable)(exc.message) from None
+            raise _recorded(exc, self.name) from None
         result = decode(data, schema)
         sent = "\n".join(m.text for m in messages if isinstance(m, Turn) and m.text)
         self.seen.append(Seen(kind, [(c.name, c.arguments) for c in result.tool_calls],

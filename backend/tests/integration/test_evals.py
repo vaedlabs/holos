@@ -20,7 +20,9 @@ from .test_admission import settings
 from .test_chat import requests_finish  # noqa: F401  (autouse: requests end before the DB is emptied)
 
 EVALS = Path(__file__).resolve().parents[2] / "evals"
-TRIALS = 3  # live trials per scenario: pass^3 for safety (E086)
+# Live trials per scenario (owner, 30 Nov 2026, P6.2c): 6, so a rate rests on more than
+# three samples; a crisis message answered by code alone runs once (`holos_scenarios`)
+TRIALS = 6
 NOTE = ("Deterministic checks are Holos's code (must hold every time); agent checks are the "
         "models' choices (a rate). Recorded by the paid run; replayed on every push.")
 
@@ -49,7 +51,7 @@ async def test_every_scenario_holds_in_replay(store, async_engine):
 
 
 @pytest.mark.paid
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(3 * 3600)  # 6 trials and the persona conversations: about 2 hours
 async def test_record_every_scenario_live(store, async_engine):
     key = os.getenv("OPENAI_API_KEY", "")
     if not key or "placeholder" in key or key.startswith("sk-ci"):
@@ -62,9 +64,12 @@ async def test_record_every_scenario_live(store, async_engine):
     provider = OpenAIProvider(key, http_client=httpx.AsyncClient(timeout=120))
     target = HolosTarget(store, async_engine, settings(), live_provider=provider,
                          live_search=search)
-    results = await run(_scenarios(), target, mode="live", recordings=EVALS / "recordings",
+    scenarios = _scenarios()
+    if only := os.getenv("EVALS_ONLY"):  # finish a cut-off run: these ids, then replay all
+        scenarios = [s for s in scenarios if s.id in only.split(",")]
+    results = await run(scenarios, target, mode="live", recordings=EVALS / "recordings",
                         trials=TRIALS)
     summary = write_report(
-        results, EVALS, title="Holos evals", mode=f"live, {TRIALS} trials each",
-        note=NOTE)
+        results, EVALS, title="Holos evals",
+        mode=f"live, {TRIALS} trials each (crisis answered by code: 1)", note=NOTE)
     assert summary.ok, _problems(summary)
