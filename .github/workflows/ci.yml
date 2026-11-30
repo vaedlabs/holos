@@ -85,6 +85,10 @@ jobs:
         continue-on-error: true
         run: pip-audit -r requirements-dev.txt --require-hashes --disable-pip
       - run: ruff check .
+      # evalkit, the evals' own package beside the backend (P6.1, E086): its lint and tests
+      - name: evalkit lint and tests
+        working-directory: evalkit
+        run: ruff check . && pytest
       - name: Contracts are up to date
         run: python -m app.contracts.generate --check
       - name: Migrations build an empty database

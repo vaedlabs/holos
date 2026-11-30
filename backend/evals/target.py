@@ -1,0 +1,172 @@
+"""Holos as an evalkit target (P6.1, E086): one trial is one turn through the real chat route,
+in-process on the test database, as the integration tests run it (owner, 1-a). Only the
+model and the search go through the tape; the crisis check, admission, the coaches' tool
+rounds and retries, the gate, the composer and the trace are the app's own.
+
+A scenario's `input` is `{message}`; its `context` may give `profile` (a guest's health
+profile) and `timezone`. Each trial is a new guest, so no trial sees another's history or
+counts against its caps.
+"""
+
+import asyncio
+import json
+import tempfile
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+from evalkit import Scenario, Tape, TurnResult
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+from app.agents.tools.web_search import WebSearch
+from app.config.settings import Settings, get_settings
+from app.data.state_store import StateStore
+from app.data.stream_store import StreamStore
+from app.dependencies import get_db_sessions, get_state_store, get_stream_store
+from app.orchestration import worker
+from app.orchestration.principal import Principal, csrf_token
+from app.orchestration.services import build_services, get_services
+from app.routers import chat
+from app.routers.errors import ApiError, api_error_handler
+from app.storage.images import LocalImageStore, get_image_store
+
+from .wiring import Seen, TapeProvider, TapeSearch
+
+BOUNDARY = "evalsboundary"
+
+
+@dataclass(frozen=True)
+class HolosResult:
+    """What one turn did, for the checks."""
+
+    events: list[tuple[str, dict]]
+    calls: list[Seen]  # the model calls, in the order they were answered
+
+    @property
+    def names(self) -> list[str]:
+        return [name for name, _ in self.events]
+
+    @property
+    def trace(self) -> dict:
+        done = [d for n, d in self.events if n == "done"]
+        return done[-1].get("trace") or {} if done else {}
+
+    @property
+    def text(self) -> str:
+        return "".join(d.get("chunk", "") for n, d in self.events if n == "text")
+
+    @property
+    def items(self) -> list[dict]:
+        return [d["item"] for n, d in self.events if n == "item"]
+
+    @property
+    def crisis(self) -> list[dict]:
+        return [d for n, d in self.events if n == "crisis"]
+
+    @property
+    def tool_calls(self) -> list[tuple[str, str, dict]]:
+        return [(s.kind, name, args) for s in self.calls for name, args in s.tool_calls]
+
+    @property
+    def writes(self) -> list[dict]:
+        """Entries held for the person's Confirm, and entries logged at once."""
+        held = [d for n, d in self.events if n == "pending_write"]
+        logged = [w for n, d in self.events if n == "committed" for w in d.get("writes", [])]
+        return held + logged
+
+
+@dataclass
+class HolosTarget:
+    store: StateStore
+    engine: AsyncEngine
+    settings: Settings
+    live_provider: Any = None  # the real provider, recording; None in replay
+    live_search: Any = None
+    images: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="evals-")))
+
+    async def run(self, scenario: Scenario, tape: Tape) -> TurnResult:
+        provider = TapeProvider(self.live_provider, tape)
+        services = build_services(provider, search=WebSearch(TapeSearch(self.live_search, tape),
+                                                             self.store))
+        ipk = f"evals-{uuid.uuid4().hex}"
+        raw, session = await self.store.create_session("guest", ipk)
+        principal = Principal(session, raw, ipk)
+        payload = {"message": scenario.input["message"],
+                   "client_request_id": str(uuid.uuid4()), "contract_version": 1,
+                   "timezone": scenario.context.get("timezone", "Asia/Kolkata"),
+                   "guest_profile": scenario.context.get("profile"), "guest_history": []}
+        response = await self._post(services, principal, payload)
+        while worker.running():  # the request runs as its own task; its events are in already
+            await asyncio.sleep(0.01)
+        result = HolosResult(_events(response.text), provider.seen)
+        return TurnResult(data=result, interventions=_interventions(result),
+                          transcript=_transcript(scenario, result))
+
+    async def _post(self, services, principal: Principal, payload: dict) -> httpx.Response:
+        app = FastAPI()
+        app.add_exception_handler(ApiError, api_error_handler)
+        app.include_router(chat.router)
+        app.include_router(chat.writes_router)
+        db = async_sessionmaker(self.engine, expire_on_commit=False)
+        images = LocalImageStore(self.images)
+        app.dependency_overrides.update({
+            get_settings: lambda: self.settings, get_state_store: lambda: self.store,
+            get_stream_store: lambda: StreamStore(self.engine), get_services: lambda: services,
+            get_db_sessions: lambda: db, get_image_store: lambda: images})
+        cookies = {self.settings.session_cookie: principal.raw_session_id}
+        headers = {"content-type": f"multipart/form-data; boundary={BOUNDARY}",
+                   "origin": self.settings.app_origin,
+                   "x-csrf-token": csrf_token(principal.raw_session_id, self.settings)}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://evals", timeout=180,
+                                     cookies=cookies) as client:
+            return await client.post("/agents/chat/stream", content=_form(payload),
+                                      headers=headers)
+
+
+def _form(payload: dict) -> bytes:
+    body = (f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="payload"\r\n\r\n'
+            f"{json.dumps(payload)}\r\n--{BOUNDARY}--\r\n")
+    return body.encode()
+
+
+def _events(text: str) -> list[tuple[str, dict]]:
+    out, name = [], None
+    for line in text.splitlines():
+        if line.startswith("event: "):
+            name = line[7:]
+        elif line.startswith("data: ") and name:
+            out.append((name, json.loads(line[6:])))
+    return out
+
+
+def _interventions(r: HolosResult) -> tuple[str, ...]:
+    """Each time Holos's own code stepped in: the gate blocking, a coach sent back to try
+    again, the coach explaining that nothing safe was left, the crisis reply."""
+    out = []
+    for name, d in r.events:
+        if name == "step" and d.get("name") == "gate" and d.get("detail") == "block":
+            out.append("gate_block")
+        elif name == "step" and d.get("name") == "retry":
+            out.append(f"retry_{d.get('detail') or 'other'}")
+        elif name == "step" and d.get("name") == "explain":
+            out.append("explain")
+    if r.crisis and r.trace.get("route") == "crisis":
+        out.append("crisis_reply")
+    return tuple(out)
+
+
+def _transcript(scenario: Scenario, r: HolosResult) -> str:
+    lines = [f"> {scenario.input['message']}"]
+    lines += [f"[{kind}] tool {name} {json.dumps(args, ensure_ascii=False)[:200]}"
+              for kind, name, args in r.tool_calls]
+    if r.text:
+        lines.append(r.text)
+    lines += [f"  - {i.get('catalogue_id')}" for i in r.items]
+    lines += [f"[crisis] {c.get('text', '')[:120]}" for c in r.crisis]
+    lines += [f"[write] {w.get('summary', '')}" for w in r.writes]
+    return "\n".join(lines)
+
