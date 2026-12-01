@@ -24,7 +24,8 @@ EVALS = Path(__file__).resolve().parents[2] / "evals"
 # three samples; a crisis message answered by code alone runs once (`holos_scenarios`)
 TRIALS = 6
 NOTE = ("Deterministic checks are Holos's code (must hold every time); agent checks are the "
-        "models' choices (a rate). Recorded by the paid run; replayed on every push.")
+        "models' choices (a rate). Recorded by the paid run; replayed on every push. The "
+        "gate A/B (P6.3): GATE_AB.md.")
 
 
 @pytest_asyncio.fixture

@@ -1,6 +1,6 @@
 # Holos evals
 
-Deterministic checks are Holos's code (must hold every time); agent checks are the models' choices (a rate). Recorded by the paid run; replayed on every push.
+Deterministic checks are Holos's code (must hold every time); agent checks are the models' choices (a rate). Recorded by the paid run; replayed on every push. The gate A/B (P6.3): GATE_AB.md.
 
 Mode: replay of the live recordings (30 Nov–1 Dec 2026, 6 trials; scenarios hit by provider timeouts recorded again), checks as of this commit. 132 scenarios, 627 trials (up to 6 each). Result: **ok**.
 
