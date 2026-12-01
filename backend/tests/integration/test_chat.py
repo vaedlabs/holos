@@ -52,6 +52,8 @@ from app.providers import (
     Breakers,
     FakeProvider,
     LLMResult,
+    MalformedOutput,
+    ProviderStalled,
     ProviderUnavailable,
     ResilientProvider,
     Route,
@@ -345,30 +347,62 @@ def quick_routing(monkeypatch):
     monkeypatch.setattr(coordinator, "ROUTING_DEADLINE_S", 0.3)
 
 
-async def test_a_router_that_times_out_gets_one_more_try(store, async_engine, quick_routing):
-    """Live, 10 Nov 2026: the first message after 70 idle minutes never connected."""
-    models = Models(router=[Slow(5.0, _route("physical")), _route("physical")],
-                    physical=[_physical("glute_bridge")])
+def _done(events) -> dict:
+    return next(d for n, d in events if n == "done")
+
+
+@pytest.mark.parametrize("failure", [Slow(5.0, _route("physical")),
+                                     ProviderUnavailable("down", "openai"),
+                                     ProviderStalled("silent", "openai"),
+                                     MalformedOutput("not json", "openai")])
+async def test_a_router_that_cant_answer_hands_the_turn_to_holoss_rules(
+        store, async_engine, quick_routing, failure):
+    """R20: decided by the failure's code, at once; never a second 5 s wait. Live, P6.2c:
+    a stalled router call's backup stalled with it in 44 of 50 turns."""
+    # A malformed reply: the router's own second try needs more than this short window
+    models = Models(router=[failure], physical=[_physical("glute_bridge")])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
-                                 _payload()))
-    assert ("step", "retry", "router") in [(n, d.get("name"), d.get("detail"))
-                                           for n, d in events]
+                                 _payload("a leg workout for today")))
     assert [d["agent"] for n, d in events if n == "section_start"] == ["physical"]
-    assert _names(events)[-1] == "done" and len(models.fakes["router"].calls) == 2
+    trace = _done(events)["trace"]
+    assert (trace["route"], trace["route_by"], trace["agents"]) == (
+        "coaching", "rules", ["physical"])
+    assert "route_rules" in [s["name"] for s in trace["steps"]]
+    assert ("retry", "router") not in [(d.get("name"), d.get("detail"))
+                                       for n, d in events if n == "step"]
+    assert len(models.fakes["router"].calls) == 1
 
 
-@pytest.mark.parametrize("second", [Slow(5.0, _route("physical")),
-                                    ProviderUnavailable("down", "openai")])
-async def test_a_router_that_fails_twice_says_holos_couldnt_connect(store, async_engine,
-                                                                   quick_routing, second):
-    models = Models(router=[ProviderUnavailable("down", "openai"), second])
+async def test_a_greeting_the_rules_route_is_answered_by_holos(store, async_engine,
+                                                              quick_routing):
+    """Its fixed reply goes through `gated` as the router's own replies do."""
+    models = Models(router=[ProviderUnavailable("down", "openai")])
+    events = _events(await _post(_app(store, async_engine, models), await guest(store),
+                                 _payload("hi there")))
+    assert "Hi! I'm here for exercise, food" in "".join(
+        d.get("chunk", "") for n, d in events if n == "text")
+    assert (_done(events)["trace"]["route"], _done(events)["trace"]["route_by"]) == (
+        "greeting", "rules")
+    assert not [d for n, d in events if n == "section_start"]  # no coach
+
+
+async def test_the_router_answering_says_so_on_the_trace(store, async_engine):
+    models = Models(router=[_route("physical")], physical=[_physical("glute_bridge")])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))
-    assert events[-1][0] == "error"
-    assert (events[-1][1]["code"], events[-1][1]["message"]) == (
-        "connection", "Holos couldn't connect just now. Your message is still here; tap to "
-        "try again.")
-    assert len(models.fakes["router"].calls) == 2  # never a third
+    assert _done(events)["trace"]["route_by"] == "model"
+
+
+async def test_with_the_provider_known_down_holos_says_it_couldnt_connect(
+        store, async_engine, quick_routing):
+    """Its breaker open: the coaches would be refused too, so no rules route."""
+    models = Models(router=[ProviderUnavailable("circuit open", "openai",
+                                                cause="circuit_open")])
+    events = _events(await _post(_app(store, async_engine, models), await guest(store),
+                                 _payload()))
+    assert (events[-1][0], events[-1][1]["code"]) == ("error", "connection")
+    assert events[-1][1]["message"] == ("Holos couldn't connect just now. Your message is "
+                                        "still here; tap to try again.")
 
 
 @pytest.mark.parametrize("failure, code", [
@@ -381,17 +415,6 @@ async def test_a_router_failure_that_wont_pass_isnt_tried_again(store, async_eng
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))
     assert (events[-1][0], events[-1][1]["code"]) == ("error", code)
-    assert len(models.fakes["router"].calls) == 1
-
-
-async def test_no_second_try_when_the_coaches_would_lose_time_to_it(store, async_engine,
-                                                                    quick_routing, monkeypatch):
-    monkeypatch.setattr(coordinator, "AGENT_DEADLINE_S", coordinator.REQUEST_DEADLINE_S)
-    models = Models(router=[ProviderUnavailable("down", "openai"), _route("physical")],
-                    physical=[_physical("glute_bridge")])
-    events = _events(await _post(_app(store, async_engine, models), await guest(store),
-                                 _payload()))
-    assert (events[-1][0], events[-1][1]["code"]) == ("error", "connection")
     assert len(models.fakes["router"].calls) == 1
 
 

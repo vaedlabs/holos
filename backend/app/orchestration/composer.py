@@ -348,7 +348,7 @@ def confirmation(write: StagedWrite, write_id: str | None,
 
 def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
                agents: list[AgentName], decisions: list[Decision], sources: list[Source],
-               usage: Usage) -> TraceView:
+               usage: Usage, route_by: str | None = None) -> TraceView:
     """At most 32 KB: tools go first, then steps, then decisions. No text the person
     wrote: tool arguments stay empty (Part E #39)."""
     steps = [TraceStep(name=s.name[:40], agent=s.agent if s.agent in AGENTS else None,
@@ -364,7 +364,8 @@ def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
     tools = [TraceTool(name=s.detail[:40] or "tool", args="", duration_ms=s.duration_ms,
                        status=_tool_status(s.outcome))
              for s in trace.steps if s.name == "tool_call"]
-    view = TraceView(trace_id=trace.trace_id, route=route, agents=agents, steps=steps,
+    view = TraceView(trace_id=trace.trace_id, route=route, route_by=route_by, agents=agents,
+                     steps=steps,
                      tools=tools, decisions=decisions,
                      retries=sum(s.name == "retry" for s in trace.steps),
                      sources=sources, usage=usage)

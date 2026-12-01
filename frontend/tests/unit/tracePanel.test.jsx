@@ -12,7 +12,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import AnswerEntry from '@/components/chat/AnswerEntry'
-import { RULE_COACH, coachLines, duration, groupDecisions } from '@/lib/trace'
+import { RULE_COACH, coachLines, duration, groupDecisions, traceView } from '@/lib/trace'
 import { turnView } from '@/lib/turnView'
 
 afterEach(cleanup)
@@ -109,6 +109,15 @@ describe('reading a trace', () => {
       { name: 'section_start', data: { seq: 2, trace_id: 't', agent: 'nutrition', kind: 'answer' } },
     ])
     expect(coachLines(trace, view).map((c) => c.did)).toEqual(['All suggestions removed', 'Gave advice'])
+  })
+
+  it("a route Holos's rules chose says so; the router's model's says nothing more (R20)", () => {
+    const trace = (by) => ({ trace_id: 't', route: 'coaching', route_by: by, agents: ['nutrition'], retries: 0,
+                             sources: [], usage: { tokens_in: 0, tokens_out: 0, cost_usd: 0 }, steps: [], tools: [],
+                             decisions: [] })
+    const view = turnView([])
+    expect(traceView(trace('rules'), view).route).toBe("Coaching · Food coach · chosen by Holos's rules")
+    expect(traceView(trace('model'), view).route).toBe('Coaching · Food coach')
   })
 
   it("every rule's prefix names its coach (backend/app/guardrails/rules.yaml)", () => {

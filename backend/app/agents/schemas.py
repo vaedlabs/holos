@@ -616,6 +616,9 @@ class TraceTool(_Model):
 class TraceView(_Model):
     trace_id: str = Field(max_length=64)
     route: TurnKind | Literal["crisis"]
+    # Who decided the route: the router's model, Holos's rules when the model couldn't
+    # (R20), the photo, or the coaches picked in the app; none for the crisis reply
+    route_by: Literal["model", "rules", "image", "app"] | None = None
     agents: list[AgentName] = Field(default=[], max_length=3)
     steps: list[TraceStep] = []
     tools: list[TraceTool] = []

@@ -20,7 +20,7 @@ import { Caution } from './Items'
  * @typedef {import('@/lib/turnView').HeldCard} HeldCard
  * @typedef {import('@/lib/turnView').RepeatHeld} RepeatHeld
  * @typedef {import('@/lib/cards').Cards} Cards
- * @typedef {{ onConfirm: Cards['confirm'], onDiscard: Cards['discard'] }} Decide
+ * @typedef {{ onConfirm: Cards['confirm'], onDiscard: Cards['discard'], saved?: boolean }} Decide
  */
 
 /**
@@ -28,7 +28,11 @@ import { Caution } from './Items'
  * sentence about it once that arrives. Held: what conflicts, then Confirm with the date,
  * time and (a meal) the meal it happened, and what the person left out; or "Don't log".
  * Only a waiting card can be decided; every other state says what happened, in one chip.
+ * And only once its answer is `saved` (its `done` came): before then there is nothing kept to
+ * confirm, a guest's in this browser or an account's on the server (R20).
  */
+
+const UNSAVED = 'You can decide once the answer has finished.'
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack']
 export const STATES = {
@@ -54,7 +58,7 @@ function Decided({ state, text }) {
 }
 
 /** @param {{ card: LoggedCard | HeldCard } & Decide} props */
-export default function Card({ card, onConfirm, onDiscard }) {
+export default function Card({ card, onConfirm, onDiscard, saved = true }) {
   if (card.type === 'logged') {
     return (
       <div className="flex flex-col gap-1.5">
@@ -69,11 +73,11 @@ export default function Card({ card, onConfirm, onDiscard }) {
       </div>
     )
   }
-  return <HeldCard card={card} onConfirm={onConfirm} onDiscard={onDiscard} />
+  return <HeldCard card={card} onConfirm={onConfirm} onDiscard={onDiscard} saved={saved} />
 }
 
 /** @param {{ card: HeldCard } & Decide} props */
-function HeldCard({ card, onConfirm, onDiscard }) {
+function HeldCard({ card, onConfirm, onDiscard, saved = true }) {
   const [state, setState] = useState(card.state)
   // Settled elsewhere (a newer entry replaced it): the new state shows at once, keeping what this
   // card said itself (D064, D067); React's "adjust state when a prop changes"
@@ -111,12 +115,13 @@ function HeldCard({ card, onConfirm, onDiscard }) {
       eyebrow="Check before logging"
       title={card.summary}
       status={waiting
-        ? message && <p role="alert" className="m-0 text-sm text-destructive">{message}</p>
+        ? (message && <p role="alert" className="m-0 text-sm text-destructive">{message}</p>)
+          || (!saved && <p className="m-0 text-sm text-muted-foreground">{UNSAVED}</p>)
         : <Decided state={state} text={message || STATES[state]} />}
       actions={waiting && (
         <>
-          <Button type="button" disabled={busy} onClick={confirm}>Confirm</Button>
-          <Button type="button" variant="outline" disabled={busy}
+          <Button type="button" disabled={busy || !saved} onClick={confirm}>Confirm</Button>
+          <Button type="button" variant="outline" disabled={busy || !saved}
                   onClick={() => decide(() => onDiscard(card))}>
             Don&apos;t log
           </Button>
@@ -181,7 +186,7 @@ export function whenShort(iso, now = new Date()) {
  * or Don't log, for all that still wait.
  */
 /** @param {{ cards: RepeatHeld[] } & Decide} props */
-export function RepeatCard({ cards, onConfirm, onDiscard }) {
+export function RepeatCard({ cards, onConfirm, onDiscard, saved = true }) {
   const [states, setStates] = useState(() => cards.map((c) => c.state))
   const given = cards.map((c) => c.state).join()
   const [seen, setSeen] = useState(given)
@@ -217,9 +222,9 @@ export function RepeatCard({ cards, onConfirm, onDiscard }) {
     <ApprovalCard
       aria-label="Possible repeat"
       eyebrow="Possible repeat"
-      status={messages.length > 0 && messages.map((m, i) => (
+      status={messages.length > 0 ? messages.map((m, i) => (
         <p key={i} role="alert" className="m-0 text-sm text-destructive">{m}</p>
-      ))}
+      )) : waiting.length > 0 && !saved && <p className="m-0 text-sm text-muted-foreground">{UNSAVED}</p>}
       actions={waiting.length > 0 && (
         <>
           <span className="mr-auto text-sm font-medium">
@@ -228,15 +233,15 @@ export function RepeatCard({ cards, onConfirm, onDiscard }) {
           {/* Replace leads when it can be done (owner, 25 Nov 2026): right for a correction, and
               harmless for a repeat said twice; Log again stays a click away */}
           {replaceable && (
-            <Button type="button" disabled={busy} onClick={() => confirm(true)}>
+            <Button type="button" disabled={busy || !saved} onClick={() => confirm(true)}>
               {waiting.length === 1 ? 'Replace the earlier one' : 'Replace the earlier ones'}
             </Button>
           )}
-          <Button type="button" variant={replaceable ? 'outline' : 'default'} disabled={busy}
+          <Button type="button" variant={replaceable ? 'outline' : 'default'} disabled={busy || !saved}
                   onClick={() => confirm(false)}>
             Log again
           </Button>
-          <Button type="button" variant="ghost" disabled={busy} onClick={() => decide(onDiscard)}>
+          <Button type="button" variant="ghost" disabled={busy || !saved} onClick={() => decide(onDiscard)}>
             Don&apos;t log
           </Button>
         </>

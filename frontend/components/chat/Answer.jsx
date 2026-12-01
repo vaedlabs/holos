@@ -85,12 +85,12 @@ export default function Answer({ view, live = false, onRetry, onConfirm, onDisca
           )}
           {s.warnings.map((w, i) => <Caution key={i}>{w}</Caution>)}
           {s.cards.map((c, i) => (
-            <Card key={i} card={c} onConfirm={onConfirm} onDiscard={onDiscard} />
+            <Card key={i} card={c} onConfirm={onConfirm} onDiscard={onDiscard} saved={!live} />
           ))}
         </section>
       ))}
       {view.repeats.length > 0 && (
-        <RepeatCard cards={view.repeats} onConfirm={onConfirm} onDiscard={onDiscard} />
+        <RepeatCard cards={view.repeats} onConfirm={onConfirm} onDiscard={onDiscard} saved={!live} />
       )}
       {view.summary.map((t, i) => (
         <StreamingBlock key={`sum-${i}`} live={moving}>

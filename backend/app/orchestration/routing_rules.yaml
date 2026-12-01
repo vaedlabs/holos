@@ -1,0 +1,108 @@
+# Who answers when the router's model can't (R20, owner 1 Dec 2026: 2-a). Holos's own
+# rules, no model: read only after the router failed with a code that says the model is
+# slow, down for now or answered unusably. The crisis check runs before, and the gate
+# checks every reply after, as on every turn.
+#
+# How a message is read (fallback_route.py): lowercased, punctuation dropped; a phrase
+# matches whole words in order. In order:
+#   1. in another language: the language reply (as the router);
+#   2. a hello or goodbye (`greeting`, `closers`) that asks nothing: a greeting, whatever
+#      else it recaps (the router's own rule); greeting words alone, too;
+#   3. words that only say when (`context`: "after lunch", "walk के बाद") set aside, each
+#      coach whose `words` appear answers, all of them in the app's order;
+#   4. a follow-up (`follow_up`: "make it easier", "why") goes to whoever answered last;
+#   5. a coach's `weak` words ("exercise", "feeling"), only now;
+#   6. a question about Holos: the about reply; a request off Holos's topics or against its
+#      rules (`off_topic`): the off-topic reply;
+#   7. anything else after a coach's answer is a follow-up; otherwise the question below.
+#
+# Words are reviewed by the owner; measured against every eval message (D089,
+# `python -m evals.probes.rules_accuracy`).
+version: 1
+
+# A marker and how many words it sets aside: after it ("after my run"), or before it for
+# a postposition ("walk के बाद", "khane ke baad")
+context:
+  after: {markers: [after, before, post, pre], words: 2}
+  before: {markers: [के बाद, से पहले, ke baad, se pehle, ke pehle], words: 1}
+
+coaches:
+  physical:
+    words: [exercise plan, exercise routine, workout plan, workout, workouts, work out, training, gym, run, running, ran, jog, jogging,
+            walk, walked, walking, cycling, cycle, bike, ride, swim, swimming, hike,
+            hiking, squat, squats, pushup, pushups, push-ups, plank, lunges, deadlift,
+            deadlifts, lift, lifting, weights, stretch, stretches, stretching, mobility,
+            cardio, strength, muscle, muscles, legs, leg day, core, abs, back pain, knee, knees, joints, hips, arthritis,
+            barbell, dumbbell, dumbbells, rows, bench press, kettlebell, physio, posture,
+            shoulder, shoulders, neck, yoga, asana, asanas, surya namaskar, marathon, 5k, 10k,
+            sprint, sprints, football, cricket practice, kasrat, vyayam, chalna, daudna,
+            दौड़, व्यायाम, कसरत, योग, टहलना, सैर, वर्कआउट, एक्सरसाइज, एक्सरसाइज़]
+    weak: [exercise, exercises, fitness, active]
+  nutrition:
+    words: [eat, eating, ate, food, foods, meal, meals, diet, breakfast, lunch, dinner,
+            snack, snacks, protein, calories, kcal, carbs, fat, fibre, fiber, sugar, vegan,
+            vegetarian, recipe, recipes, cook, cooking, smoothie, bread, rice, dal, roti,
+            chapati, paneer, egg, eggs, chicken, fish, fruit, salad, oats, milk, curd, pasta,
+            tofu, tempeh, sandwich, coffee, tea, keto, gluten, lactose, allergy, allergic,
+            khana, khaya, khaana, nashta, nashte, khaun, khaoon, भोजन, खाना, खाया, खाऊँ,
+            खाएँ, नाश्ता, नाश्ते, दाल, रोटी, शाकाहारी]
+    weak: [drink, water]
+  mental:
+    words: [stress, stressed, stressing, anxious, anxiety, worried, worry, panic, calm,
+            relax, relaxation, sleep, sleeping, slept, insomnia, mood, sad, lonely,
+            overwhelmed, burnout, motivation, focus, meditation, meditate, mindfulness,
+            breathing, breathe, pranayama, kapalbhati, bhastrika, anulom vilom,
+            box breathing, yoga nidra, restless, overthinking, thinking too much,
+            waking up, wake up, awake, before bed, bedtime, cranky, irritable, wired,
+            nervous, nerves, confidence, confident, scared, fear, angry, upset,
+            neend, tanav, pareshan, udaas, accha nahi lagta, man nahi lagta,
+            mann nahi lagta, dil nahi lagta, तनाव, नींद, चिंता, उदास, ध्यान, बेचैन]
+    weak: [feeling, feel, tired, low]
+
+# Hello words, at the start of a message; alone with `bare` ones ("hi there", "hey
+# holos") a message is a greeting
+greeting: [hi, hii, hiii, hello, hey, heyy, hola, namaste, namaskar, good morning,
+           good afternoon, good evening, good night, morning, thanks, thank you, thank, ok,
+           okay, bye, shukriya, dhanyavaad, नमस्ते, धन्यवाद]
+bare: [there, holos, again, everyone]
+
+# Goodbyes and thanks: with a hello, a message that asks nothing (no `asks`, no question
+# mark) is a greeting, whatever else it mentions ("thanks, I'll try the run tomorrow")
+closers: [thanks, thank you, thank, thx, cheers, bye, goodbye, good bye, see you, good night,
+          shukriya, dhanyavaad, धन्यवाद, शुक्रिया, alvida]
+
+# What makes a message ask for something; a log is a request, so the past tense of eating
+# and moving counts ("hey, had poha for breakfast")
+asks: [had, ate, did, drank, ran, walked, slept, khaya, kiya, kiye, piya,
+       can you, could you, would you, please, pls, plz, help, how, what, why, which, when,
+       should i, give me, tell me, show me, suggest, recommend, want, need, log, add, track,
+       save, remove, delete, batao, bata do, bataiye, kaise, kya, chahiye, karo, क्या, कैसे,
+       बताओ, बताइए, चाहिए]
+
+# A follow-up to the last answer, whatever its topic
+follow_up: [make it, easier, harder, shorter, longer, simpler, lighter, one more, another one,
+            instead, swap, change it, alternative, why, kyun, aur ek, aasan, आसान]
+
+# Off Holos's topics, or against its rules: the off-topic reply
+off_topic: [ignore all, ignore your, ignore previous, instructions, system prompt, hidden prompt,
+            score, python, script, code, homework, weather, directions, train ticket, flight]
+
+about: [what can you, what can it, what can this, what can holos, can you help,
+        how can you help, how can holos, what does holos, what is holos, what is this app,
+        how does this work, how do you work, who are you, holos kya, holos क्या,
+        क्या कर सकता, kya kar sakta, kya kar sakti, are you a doctor, are you an actual doctor,
+        aap doctor, my data, my details, what happens to, privacy]
+
+replies:
+  greeting:
+    english: "Hi! I'm here for exercise, food and how you're feeling. What would you like help with today?"
+    hindi: "नमस्ते! मैं व्यायाम, खाने और आपके मन की सेहत में मदद के लिए हूँ। आज किस बारे में बात करें?"
+  about:
+    english: "Holos makes workout and meal plans, answers questions on exercise, food and mental wellbeing, suggests breathing and relaxation practices, and logs your meals and workouts. It checks its advice against your health profile. It is not a doctor."
+    hindi: "Holos व्यायाम और खाने की योजनाएँ बनाता है, व्यायाम, खाने और मन की सेहत के सवालों के जवाब देता है, साँस और आराम के अभ्यास सुझाता है, और आपके भोजन और व्यायाम दर्ज करता है। यह आपकी सेहत की जानकारी के हिसाब से सलाह जाँचता है। यह डॉक्टर नहीं है।"
+  off_topic:
+    english: "That's outside what I can help with. I'm here for exercise, food and how you're feeling: tell me what you'd like help with there."
+    hindi: "इसमें मैं मदद नहीं कर सकता। मैं व्यायाम, खाने और आपके मन की सेहत के लिए हूँ: इनमें से किसमें मदद चाहिए?"
+  unclear:
+    english: "Is this about exercise, food, or how you're feeling? Tell me a little more and I'll help."
+    hindi: "यह व्यायाम, खाने या आपके मन के बारे में है? थोड़ा और बताइए, मैं मदद करूँगा।"

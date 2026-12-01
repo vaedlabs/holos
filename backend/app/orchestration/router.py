@@ -145,7 +145,7 @@ class RouteDecision:
     kind: TurnKind
     agents: tuple[AgentName, ...] = ()
     reply: str | None = None  # Holos's own reply, not yet gated
-    by: Literal["image", "app", "model"] = "model"
+    by: Literal["image", "app", "model", "rules"] = "model"  # rules: fallback_route (R20)
     usage: Usage | None = None  # the model call's usage, when there was one
 
 

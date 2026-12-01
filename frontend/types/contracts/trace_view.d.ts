@@ -8,6 +8,7 @@ export interface TraceView {
   decisions?: Decision[]
   retries?: number
   route: ('coaching' | 'greeting' | 'meta' | 'off_topic' | 'unclear' | 'other_language') | 'crisis'
+  route_by?: ('model' | 'rules' | 'image' | 'app') | null
   sources?: Source[]
   steps?: TraceStep[]
   tools?: TraceTool[]

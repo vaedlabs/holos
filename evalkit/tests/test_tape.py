@@ -161,3 +161,19 @@ async def test_a_failures_cause_code_is_kept():
     with pytest.raises(RecordedFailure) as failed:
         await Replayer(rec.entries).call("coach", None)
     assert failed.value.cause == "no_first_output"
+
+
+async def test_calls_of_one_kind_side_by_side_are_matched_by_what_they_ask():
+    """Two coaches' replies read side by side: in replay they may start in the other order."""
+    rep = Replayer([{"kind": "reader", "n": 1, "digest": "physical", "result": {"x": "p"}},
+                    {"kind": "reader", "n": 2, "digest": "nutrition", "result": {"x": "n"}}])
+    assert await rep.call("reader", None, digest="nutrition") == {"x": "n"}
+    assert await rep.call("reader", None, digest="physical") == {"x": "p"}
+    rep.finish()
+    assert rep.problem is None and rep.changed == []
+
+
+async def test_a_changed_request_takes_the_next_recorded_one_and_says_so():
+    rep = Replayer([{"kind": "reader", "n": 1, "digest": "old", "result": {"x": 1}}])
+    assert await rep.call("reader", None, digest="new") == {"x": 1}
+    assert rep.changed == ["reader #1"]

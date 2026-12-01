@@ -241,6 +241,24 @@
       ],
       "title": "Route"
     },
+    "route_by": {
+      "anyOf": [
+        {
+          "enum": [
+            "model",
+            "rules",
+            "image",
+            "app"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Route By"
+    },
     "sources": {
       "default": [],
       "items": {

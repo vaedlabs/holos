@@ -363,6 +363,15 @@ async def test_backups_are_capped_at_a_tenth_of_the_last_minutes_calls():
     assert backups.take()
 
 
+async def test_the_routers_backups_go_over_the_cap():
+    """R20 3-a: the turn waits on the router, and its backup costs about $0.0001."""
+    backups = Backups(Clock())
+    assert backups.take("nutrition")  # this minute's one
+    assert not backups.take("nutrition")
+    assert all(backups.take("router") for _ in range(5))
+    assert not backups.take("physical")  # and they still count against the others
+
+
 async def test_a_backup_over_the_cap_gives_back_its_slot_and_reservation():
     backups = Backups()
     assert backups.take()  # this minute's one backup is used

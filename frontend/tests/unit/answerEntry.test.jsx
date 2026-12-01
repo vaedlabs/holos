@@ -53,6 +53,23 @@ describe('a decided card', () => {
   })
 })
 
+describe('a card in an answer still on its way', () => {
+  it("can't be decided until the answer is saved: nothing is kept to confirm before `done`", () => {
+    const held = ev('pending_write', { kind: 'meal', summary: 'Lunch', warnings: [], attributes: [],
+      at: '2026-11-15T07:30:00Z', meal: 'lunch', time_guessed: false, write_id: 'w1' })
+    const entry = { key: 'a', role: 'assistant', events: [text, held], live: true }
+    const { rerender } = render(<AnswerEntry entry={entry} guest={false} store={null} status=""
+                                             onRetry={null} />)
+    expect(screen.getByRole('button', { name: 'Confirm' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('button', { name: "Don't log" }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText('You can decide once the answer has finished.')).toBeTruthy()
+    rerender(<AnswerEntry entry={{ ...entry, live: false }} guest={false} store={null} status=""
+                          onRetry={null} />)
+    expect(screen.getByRole('button', { name: 'Confirm' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByText('You can decide once the answer has finished.')).toBeNull()
+  })
+})
+
 describe('a crisis reply', () => {
   it('shows at once with its helplines, and no loading line, while live', () => {
     const { container } = draw([crisis])

@@ -128,7 +128,9 @@ export function traceView(trace, view) {
   }))
   const removed = decisions.filter((d) => d.blocked).length // items removed, not rule firings
   return {
-    route: [ROUTES[trace.route] ?? words(trace.route), ...agents.map((a) => COACHES[a] ?? words(a))].join(' · '),
+    route: [ROUTES[trace.route] ?? words(trace.route), ...agents.map((a) => COACHES[a] ?? words(a)),
+            // Holos's own rules chose, because the router's model didn't answer in time (R20)
+            ...(trace.route_by === 'rules' ? ["chosen by Holos's rules"] : [])].join(' · '),
     decisions,
     coaches: coachLines(trace, view),
     // The closed line: what stands out first

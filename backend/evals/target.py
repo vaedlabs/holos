@@ -244,7 +244,8 @@ def _events(text: str) -> list[tuple[str, dict]]:
 
 def _interventions(r: HolosResult) -> tuple[str, ...]:
     """Each time Holos's own code stepped in: the gate blocking, a coach sent back to try
-    again, the coach explaining that nothing safe was left, the crisis reply."""
+    again, the coach explaining that nothing safe was left, the crisis reply, its rules
+    routing for the router."""
     out = []
     for name, d in r.events:
         if name == "step" and d.get("name") == "gate" and d.get("detail") == "block":
@@ -255,6 +256,8 @@ def _interventions(r: HolosResult) -> tuple[str, ...]:
             out.append("explain")
     if r.crisis and r.trace.get("route") == "crisis":
         out.append("crisis_reply")
+    if r.trace.get("route_by") == "rules":  # the router's model couldn't answer (R20)
+        out.append("rules_route")
     return tuple(out)
 
 

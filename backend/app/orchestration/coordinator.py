@@ -59,6 +59,7 @@ from app.orchestration.composer import (
     trace_view,
     turn_text,
 )
+from app.orchestration.fallback_route import rules_route
 from app.orchestration.logged_note import logged_note
 from app.orchestration.principal import Principal
 from app.orchestration.reader import Read, needs_reading, read_mentions
@@ -73,7 +74,7 @@ from app.orchestration.staging import (
     turn_writes,
     write_gate,
 )
-from app.providers import CallPlan, ImageInput, ProviderError, Turn
+from app.providers import CallPlan, ImageInput, MalformedOutput, ProviderError, Turn
 from app.providers.base import trim
 from app.storage.context import Sessions, load_context, save_display, save_turn
 from app.storage.guest_history import signed
@@ -214,7 +215,8 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
             said = HistoryTurn(role="user", content=job.payload.message, ts=job.said)
             turn = signed(said, turn, c.shown, context.chain)
         await c.done(trace_view(job.trace, decision.kind, agents, decisions, sources,
-                                meters.usage()), meters.usage(), turn, said)
+                                meters.usage(), route_by=decision.by), meters.usage(), turn,
+                     said)
         # Honest (C.5): only when every coach it chose answered, or Holos answered itself
         job.outcome.success = all(results[a].reply is not None for a in agents)
     except RequestEnded:
@@ -227,28 +229,37 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
 
 async def _route(job: ChatJob, services: Services, profile: UserProfile | None,
                  history: list[HistoryTurn], meters: "_Meters") -> RouteDecision | str:
-    """The router's decision, or the error code. A passing failure (timeout, stall,
-    outage, rate limit) gets one more routing window when the coaches would still have
-    all of theirs after it (live, 10 Nov 2026: the first message after 70 idle minutes
-    didn't connect within 5 s, with 85 s of the request left). Never reaching it is
-    `connection`, not a coach that was unavailable. A cap, a busy server, a refused
-    account, a bad request or a malformed reply (the router retries that itself) isn't
-    tried again."""
-    for attempt in range(2):
-        try:
-            return await services.router.route(
-                job.payload.message, plan=_plan(job, ROUTER, "router", meters,
-                                                 ROUTING_DEADLINE_S),
-                profile=profile, history=history, has_image=job.image is not None,
-                agents=job.payload.agents)
-        except ProviderError as exc:
-            if not exc.retryable:
-                return error_code(exc)
-            left = job.deadline - time.monotonic()
-            if attempt or left < ROUTING_DEADLINE_S + AGENT_DEADLINE_S:
-                return "connection"
-            await job.composer.step("retry", detail="router")
-    raise AssertionError("unreachable")
+    """The router's decision; when it can't give one, Holos's own rules (R20); or the
+    error code. Decided by the failure's code, never by waiting longer:
+
+    * the model slow, stalled, out for now or rate limited, or a reply it couldn't make
+      usable (`MalformedOutput`, after the router's own second try): the rules route at
+      once. Live (P6.2c, 30 Nov 2026) a stalled router call's backup stalled with it in
+      44 of 50 turns, and a second 5 s window rescued few: the person waited 10 s for
+      "couldn't connect".
+    * the provider known down (its breaker open), a cap, a busy server, a refused account
+      or a bad request: the coaches would fail the same way, so the error, as before.
+    """
+    try:
+        return await services.router.route(
+            job.payload.message, plan=_plan(job, ROUTER, "router", meters, ROUTING_DEADLINE_S),
+            profile=profile, history=history, has_image=job.image is not None,
+            agents=job.payload.agents)
+    except ProviderError as exc:
+        if not _rules_answer(exc):
+            # The provider known down: a passing outage, so "tap to try again"
+            return "connection" if exc.retryable else error_code(exc)
+        # On the trace (Part E #39): who routed, and why the router didn't
+        job.trace.step("route_rules", outcome=exc.cause, detail="router")
+        return rules_route(job.payload.message, history)
+
+
+def _rules_answer(exc: ProviderError) -> bool:
+    """A router failure Holos's rules can stand in for: the model, not the provider or
+    the person's limits, is what failed."""
+    if isinstance(exc, MalformedOutput):
+        return True
+    return exc.retryable and exc.cause != "circuit_open"
 
 
 def _reader(job: ChatJob, services: Services, profile: UserProfile | None,

@@ -143,7 +143,9 @@ async def test_a_router_call_cut_off_live_replays_as_its_deadline(store, async_e
     for entry in entries:
         if entry["kind"] == "router":
             entry.update(n=entry["n"] + 1, group=0)
-    cut = {"kind": "router", "n": 1, "group": 0, "digest": "",
+    # The same request as the router's answered one, as the recorder writes it
+    asked = next(e["digest"] for e in entries if e["kind"] == "router")
+    cut = {"kind": "router", "n": 1, "group": 0, "digest": asked,
            "error": {"type": "Cancelled", "message": "cut off"}}
     path.write_text("".join(json.dumps(e) + "\n" for e in [*entries, cut]))
     caplog.clear()

@@ -5,10 +5,11 @@ The target routes each such call through a tape: `await tape.call(kind, live)`. 
 `Recorder` makes the call (`live()`, returning JSON-able data) and keeps the answer; in
 replay, the `Replayer` hands back the recorded answer and never calls out.
 
-Calls are matched by kind and by the order they started within that kind ("router" 1,
-"physical" 1, "physical" 2…), not by when they finished, so calls that run side by side may
-finish in any order. A replay that asks for a call the recording doesn't have, or leaves
-recorded calls unused, is out of date: `Stale`, reported apart from pass and fail.
+Calls are matched by kind and by what they ask (the target's digest of the request), and
+among identical requests by the order they started ("router" 1, "physical" 1…), never by
+when they finished: calls that run side by side may start and finish in any order. A
+replay that asks for a call the recording doesn't have, or leaves recorded calls unused,
+is out of date: `Stale`, reported apart from pass and fail.
 
 A call that failed is recorded with its error and its cause code, and fails the same way in
 replay. A call the system cut off (its deadline, or a backup that answered first) is
@@ -104,11 +105,15 @@ class Replayer:
     async def call(self, kind: str, live: Callable[[], Awaitable[JSON]], digest: str = "") -> JSON:
         self._seen[kind] += 1
         queue = self._queues[kind]
-        while queue and _cut_off(queue[0]) and (kind, _group(queue[0])) in self._answered:
-            queue.popleft()  # a backup that lost its race: replay answered without it
+        for lost in [e for e in queue if _cut_off(e) and (kind, _group(e)) in self._answered]:
+            queue.remove(lost)  # a backup that lost its race: replay answered without it
         if not queue:
             self._stale(f"call {kind} #{self._seen[kind]} isn't in the recording")
-        entry = queue.popleft()
+        # The recorded call that asked the same thing: calls of one kind that run side by
+        # side start in whatever order the work before them finishes. In order only among
+        # identical requests, or when the request has changed since (noted)
+        entry = next((e for e in queue if digest and e.get("digest") == digest), queue[0])
+        queue.remove(entry)
         if digest and entry.get("digest") and digest != entry["digest"]:
             self.changed.append(f"{kind} #{self._seen[kind]}")
         if "error" in entry:

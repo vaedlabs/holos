@@ -24,6 +24,7 @@ import pytest_asyncio
 from app.agents.schemas import NutritionReply, PhysicalReply
 from app.data.state_store import StateStore
 from app.orchestration import coordinator
+from app.orchestration.fallback_route import rules_route
 from app.orchestration.reader import ReaderReply
 from app.providers import (
     AccountFailure,
@@ -204,6 +205,14 @@ def scenario(seed: int) -> Scenario:
         if "mental" in agents:
             goods["mental"] = _mental()
         goods["summary"] = _result(text="Logged your bridges. Nice work tonight.")
+    if "router" in goods:
+        # A router that fails hands the turn to Holos's rules (R20): every coach they
+        # would choose for this message can be called, so each has its script
+        for agent in rules_route(s.message).agents:
+            goods.setdefault(agent, {"physical": _coach(None, _physical("glute_bridge")),
+                                     "nutrition": _coach(None, _answer()),
+                                     "mental": _mental()}[agent])
+        goods.setdefault("summary", _result(text="Here's your plan."))
     if s.knee and "router" in goods or s.knee and s.agents:
         # A profile with something to protect: every reply is read (Part E #59)
         goods["reader"] = _result(ReaderReply(sentences=[]))

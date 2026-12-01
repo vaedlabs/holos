@@ -8,9 +8,9 @@ breaker per provider (Plan C.9). Every time rule reads the call's measured Speed
 * A slow call gets one identical backup call (Backups): a streaming call with no
   output yet at its kind's live p90 of time to first output (never once writing); a
   non-streaming call still running at its kind's live p90. Only if the p50 is still
-  left, a slot is free at once, backups are under 10% of the last minute's calls and
-  the budget allows it. The first reply wins; the cancelled call is charged at the
-  winner's usage.
+  left, a slot is free at once, backups are under 10% of the last minute's calls (not
+  capped for the router's, R20) and the budget allows it. The first reply wins; the
+  cancelled call is charged at the winner's usage.
 * Retry on 429, 5xx and timeouts: at most 2, and only if the call's p95 + 0.5 s is
   left after the wait. A longer Retry-After gives the route up at once.
 * Then the fallback (another model or provider), with the same rules.
@@ -73,6 +73,10 @@ ACCOUNT_COOLDOWN_S = 300.0
 SPEED_WINDOW = 200  # the live p90 is taken over this many recent calls of a kind
 SPEED_MIN_SAMPLES = 50  # below this, the measured table's p90 is used
 BACKUP_SHARE = 0.1  # at most this share of the last minute's calls get a backup
+# Kinds of call whose backups the share doesn't cap (owner, 1 Dec 2026, R20 3-a): the
+# router's is about $0.0001 and every turn waits on it; in a slow spell the cap ran out
+# just when backups were needed. The budget still has to allow each one
+UNCAPPED = frozenset({"router"})
 BACKUP_WINDOW_S = 60.0
 # Silence rules for streaming calls (Part E #35). Measured 29 Oct 2026: on a typical
 # day the first output came within 4.7 s (84 calls), but in an hour when OpenAI was
@@ -192,13 +196,15 @@ class Backups:
     def note_call(self) -> None:
         self._calls.append(self._clock())
 
-    def take(self) -> bool:
-        """Room for one more backup in the last minute's share; takes it if so."""
+    def take(self, kind: str | None = None) -> bool:
+        """Room for one more backup in the last minute's share (any for an UNCAPPED
+        kind); takes it if so."""
         now = self._clock()
         for times in (self._calls, self._backups):
             while times and now - times[0] > BACKUP_WINDOW_S:
                 times.popleft()
-        if len(self._backups) + 1 > max(1, BACKUP_SHARE * len(self._calls)):
+        if kind not in UNCAPPED and len(self._backups) + 1 > max(
+                1, BACKUP_SHARE * len(self._calls)):
             return False
         self._backups.append(now)
         return True
@@ -416,7 +422,7 @@ class ResilientProvider:
         except OverBudget:
             self._scheduler.release(name, plan.principal)
             return "over_budget"
-        if not self._backups.take():
+        if not self._backups.take(plan.kind):
             self._scheduler.release(name, plan.principal)
             await self._release(plan, hold)
             return "share_cap"
