@@ -6,10 +6,14 @@ import asyncio
 import uuid
 
 import pytest_asyncio
+from sqlalchemy import text
 
+from app.data import engine
+from app.data.engine import make_async_engine
 from app.data.state_store import StateStore
 from app.routers import chat
 
+from .conftest import TEST_URL
 from .test_admission import account, guest, sql
 from .test_chat import (
     Models,
@@ -121,14 +125,20 @@ async def test_the_turn_is_kept_before_done_so_a_reload_after_done_shows_it(
     assert order == ["saved", "done"]
 
 
-async def test_a_save_past_its_time_still_ends_the_stream(store, async_engine, monkeypatch,
-                                                          caplog):
-    async def stuck(*args):
-        await asyncio.sleep(10)
-
-    monkeypatch.setattr(chat, "_keep_crisis_turn", stuck)
-    monkeypatch.setattr(chat, "CRISIS_SAVE_S", 0.05)
+async def test_a_save_the_database_holds_still_ends_the_stream(store, async_engine,
+                                                              monkeypatch, caplog):
+    """A save stuck behind a lock is ended by the database's lock limit, an error with its
+    code (55P03), not by a clock of Holos's: logged, and `done` goes (R22)."""
+    monkeypatch.setattr(engine, "LOCK_TIMEOUT_S", 0.2)
+    holder, short = make_async_engine(TEST_URL), make_async_engine(TEST_URL)
     me = await account(store, async_engine)
-    events = _events(await _post(_app(store, async_engine, Models()), me, _payload(CRISIS)))
+    try:
+        async with holder.begin() as conn:
+            await conn.execute(text("LOCK TABLE conversation_messages IN ACCESS EXCLUSIVE MODE"))
+            events = _events(await _post(_app(store, short, Models()), me, _payload(CRISIS)))
+    finally:
+        await holder.dispose()
+        await short.dispose()
     assert _names(events) == ["accepted", "crisis", "done"]
-    assert "not kept in the history in time" in caplog.text
+    assert "crisis turn not kept in the history" in caplog.text
+    assert "LockNotAvailable" in caplog.text

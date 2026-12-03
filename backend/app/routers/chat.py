@@ -25,7 +25,6 @@ is confirmed, discarded ("Don't log") or replaced by a newer one of its kind (Pa
 logs.
 """
 
-import asyncio
 import json
 import logging
 import uuid
@@ -78,9 +77,6 @@ router = APIRouter(prefix="/agents/chat", tags=["chat"])
 writes_router = APIRouter(prefix="/agents/writes", tags=["chat"])
 
 NO_USAGE = Usage(tokens_in=0, tokens_out=0, cost_usd=0.0)
-# How long a crisis turn's save may hold back `done` (the helplines are already sent): a
-# save takes milliseconds; past this the database is in trouble and `done` goes anyway
-CRISIS_SAVE_S = 2.0
 
 
 @router.post("/stream")
@@ -126,7 +122,8 @@ async def chat_stream(
     trace = Trace(trace_id, listener=composer.on_trace_step)
     job = ChatJob(principal=principal, payload=payload, admitted=admitted, composer=composer,
                   trace=trace, store=store, sessions=sessions, image=image, images=images)
-    worker.spawn(worker.run_job(job, services, streams, payload.contract_version))
+    worker.spawn(worker.run_job(job, services, streams, payload.contract_version, live),
+                 live, streams, trace_id)
     return sse_response(live.events())
 
 
@@ -289,7 +286,7 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
     await composer.crisis()  # on its way now: nothing below holds the helplines back
     keep = checked and principal.user_id is not None
     worker.spawn(_finish_crisis(composer, trace, sessions, payload,
-                                principal.user_id if keep else None))
+                                principal.user_id if keep else None), live, None, trace_id)
     record(store.engine, Outcome(trace, principal.session.id_hash if principal else None,
                                  principal.user_id if principal else None, route="crisis",
                                  usage=NO_USAGE.model_dump(mode="json"), success=True))
@@ -298,17 +295,15 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
 
 async def _finish_crisis(composer: Composer, trace: Trace, sessions: Sessions, payload: dict,
                          user_id: int | None) -> None:
-    """The account's turn kept, then `done`. A save that fails or takes longer than
-    CRISIS_SAVE_S is logged and `done` goes anyway: the person already has the helplines.
-    Found in P6.2's CI run: saved after the response instead, a reload right after `done`
-    could read the history before the turn was in it."""
+    """The account's turn kept, then `done`. A save that fails (the database's own limits
+    end a stuck one, the watcher one on a lost database, R22) is logged and `done` goes
+    anyway: the person already has the helplines. Found in P6.2's CI run: saved after the
+    response instead, a reload right after `done` could read the history before the turn
+    was in it."""
     try:
         if user_id is not None:
-            await asyncio.wait_for(_keep_crisis_turn(sessions, user_id, payload,
-                                                     composer.trace_id, composer.shown),
-                                   CRISIS_SAVE_S)
-    except TimeoutError:
-        log.error("crisis turn not kept in the history in time: trace=%s", composer.trace_id)
+            await _keep_crisis_turn(sessions, user_id, payload, composer.trace_id,
+                                    composer.shown)
     finally:  # the stream always ends: an open one would leave the chat waiting
         await composer.done(trace_view(trace, "crisis", [], [], [], NO_USAGE), NO_USAGE)
 

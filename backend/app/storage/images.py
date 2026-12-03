@@ -28,6 +28,13 @@ LOCAL_ROOT = Path(__file__).resolve().parents[2] / "uploads"
 # A fake run's own folder: its account ids start again at 1 with each fresh database, so
 # in the dev folder deleting its user 1 would delete the dev user 1's photos (P5.7)
 FAKE_ROOT = LOCAL_ROOT.with_name("uploads-e2e")
+# The store is an outside service that can go silent: its limits end the wait with an error
+# (R22), where a clock of Holos's own over the turn or the job used to. boto3's own are 60 s
+# to connect, 60 s to read and several attempts. A photo is at most 5 MB, sent to a store in
+# the database's region: seconds. At most 2 attempts of 5 + 10 s. Values: owner to set
+S3_CONNECT_TIMEOUT_S = 5
+S3_READ_TIMEOUT_S = 10
+S3_RETRIES = 1  # after the first attempt
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
 
 
@@ -149,9 +156,15 @@ def get_image_store() -> ImageStore:
         return LocalImageStore(FAKE_ROOT)  # never a real store: a fake run holds no secret
     if store is None:
         return LocalImageStore()
-    import boto3
+    return S3ImageStore(s3_client(store), store.bucket)
 
-    client = boto3.client(
+
+def s3_client(store):
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client(
         "s3", endpoint_url=store.url, aws_access_key_id=store.key,
-        aws_secret_access_key=store.secret, region_name=store.region)
-    return S3ImageStore(client, store.bucket)
+        aws_secret_access_key=store.secret, region_name=store.region,
+        config=Config(connect_timeout=S3_CONNECT_TIMEOUT_S, read_timeout=S3_READ_TIMEOUT_S,
+                      retries={"max_attempts": S3_RETRIES, "mode": "standard"}))

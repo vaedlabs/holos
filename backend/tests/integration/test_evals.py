@@ -41,19 +41,51 @@ def _problems(summary) -> str:
     return "\n".join([*summary.failed_deterministic, *summary.stale, *summary.errors])
 
 
-async def test_every_scenario_holds_in_replay(store, async_engine):
-    results = await run(_scenarios(), HolosTarget(store, async_engine, settings()),
-                        mode="replay", recordings=EVALS / "recordings")
-    summary = summarise(results)
-    if os.getenv("EVALS_REPORT"):  # checks changed, recordings didn't: score them again
+@pytest.fixture(scope="module")
+def replayed():
+    """Every scenario's replay, for the report: written once all have run, when asked."""
+    results: list = []
+    yield results
+    if os.getenv("EVALS_REPORT") and len(results) == len(_scenarios()):
+        # checks changed, recordings didn't: score them again
         write_report(results, EVALS, title="Holos evals", mode=f"replay of the live recordings "
                      f"({os.environ['EVALS_REPORT']}), checks as of this commit", note=NOTE)
+
+
+# One test per scenario: a test's work is one scenario's trials, so more recordings add
+# tests, not seconds to one test's limit (R22)
+@pytest.mark.parametrize("scenario", _scenarios(), ids=lambda s: s.id)
+async def test_scenario_holds_in_replay(scenario, replayed, store, async_engine):
+    results = await run([scenario], HolosTarget(store, async_engine, settings()),
+                        mode="replay", recordings=EVALS / "recordings")
+    replayed += results
+    summary = summarise(results)
     assert summary.ok, _problems(summary)
 
 
+@pytest.fixture(scope="module")
+def recorded():
+    """Every scenario's live recording, for the report: written when the run ends (the
+    scenarios that ran: `EVALS_ONLY` finishes a cut-off run with some of them)."""
+    results: list = []
+    yield results
+    if results:
+        write_report(results, EVALS, title="Holos evals",
+                     mode=f"live, {TRIALS} trials each (crisis answered by code: 1)", note=NOTE)
+
+
+def _live_scenarios():
+    only = os.getenv("EVALS_ONLY")  # finish a cut-off run: these ids, then replay all
+    return [s for s in _scenarios() if not only or s.id in only.split(",")]
+
+
+# One test per scenario, as in the replay: a cut-off run keeps every scenario it finished, and
+# no test's limit stands for the whole run's length (R22). The limit is a guard: each call ends
+# by its own deadline, a persona conversation being the longest scenario
 @pytest.mark.paid
-@pytest.mark.timeout(3 * 3600)  # 6 trials and the persona conversations: about 2 hours
-async def test_record_every_scenario_live(store, async_engine):
+@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("scenario", _live_scenarios(), ids=lambda s: s.id)
+async def test_record_scenario_live(scenario, recorded, store, async_engine):
     key = os.getenv("OPENAI_API_KEY", "")
     if not key or "placeholder" in key or key.startswith("sk-ci"):
         pytest.skip("OPENAI_API_KEY is not a real key")
@@ -65,12 +97,8 @@ async def test_record_every_scenario_live(store, async_engine):
     provider = OpenAIProvider(key, http_client=httpx.AsyncClient(timeout=120))
     target = HolosTarget(store, async_engine, settings(), live_provider=provider,
                          live_search=search)
-    scenarios = _scenarios()
-    if only := os.getenv("EVALS_ONLY"):  # finish a cut-off run: these ids, then replay all
-        scenarios = [s for s in scenarios if s.id in only.split(",")]
-    results = await run(scenarios, target, mode="live", recordings=EVALS / "recordings",
+    results = await run([scenario], target, mode="live", recordings=EVALS / "recordings",
                         trials=TRIALS)
-    summary = write_report(
-        results, EVALS, title="Holos evals",
-        mode=f"live, {TRIALS} trials each (crisis answered by code: 1)", note=NOTE)
+    recorded += results
+    summary = summarise(results)
     assert summary.ok, _problems(summary)

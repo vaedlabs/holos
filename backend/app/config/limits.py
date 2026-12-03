@@ -106,3 +106,6 @@ READY_TIMEOUT_S = 1.0
 # message keeping its text; at most this many a run of the 2-minute job (the deletion retry's size)
 PHOTO_RETENTION_DAYS = 90
 PHOTO_RETENTION_BATCH = 100
+# A turn's photo is stored before the turn is saved; one not saved this long after is deleted by
+# the 2-minute job, far past a turn's end (owner, 3 Dec 2026, R22)
+PHOTO_HELD = timedelta(minutes=10)

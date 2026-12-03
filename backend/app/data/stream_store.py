@@ -145,6 +145,28 @@ class StreamStore:
                 {"trace": trace_id})
         return event
 
+    async def end(self, trace_id: str, tail: list[Event]) -> bool:
+        """End a request whose job broke, with the events its live stream was ended with: a
+        reconnect gets the same, now, not when the heartbeat is missed (R22). Some may be
+        saved already (the save the job broke in). False if it had ended."""
+        insert = text(
+            "INSERT INTO stream_events (trace_id, seq, event, data) "
+            "VALUES (:trace, :seq, :event, :data) ON CONFLICT DO NOTHING"
+        ).bindparams(bindparam("data", type_=JSON))
+        async with self._engine.begin() as conn:
+            open_ = await conn.execute(
+                text("SELECT 1 FROM chat_requests WHERE trace_id = :trace "
+                     "AND finished_at IS NULL FOR UPDATE"), {"trace": trace_id})
+            if open_.one_or_none() is None:
+                return False
+            for seq, name, data in tail:
+                await conn.execute(insert, {"trace": trace_id, "seq": seq, "event": name,
+                                            "data": data})
+            await conn.execute(
+                text("UPDATE chat_requests SET finished_at = now() WHERE trace_id = :trace"),
+                {"trace": trace_id})
+        return True
+
     async def purge(self) -> tuple[int, int]:
         """For the 2-minute job (C.19): events after 10 minutes, requests after a day."""
         async with self._engine.begin() as conn:

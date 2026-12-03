@@ -4,6 +4,7 @@ the job clears it."""
 
 import pytest_asyncio
 import sqlalchemy as sa
+from botocore.exceptions import ClientError, ConnectTimeoutError
 
 from app.data.state_store import StateStore
 from app.database import Base
@@ -118,6 +119,42 @@ async def test_a_failed_image_delete_is_queued_and_the_job_clears_it(store, asyn
     assert await retry_deletions(async_engine, images) == 1
     assert await sql(async_engine, "SELECT count(*) FROM deletion_queue") == [(0,)]
     assert await images.get(key) is None
+
+
+class Counting(LocalImageStore):
+    """Fails every delete with `error`, and counts the tries."""
+
+    def __init__(self, root, error):
+        super().__init__(root)
+        self.error, self.tries = error, 0
+
+    async def delete_prefix(self, prefix):
+        self.tries += 1
+        raise self.error
+
+
+async def test_a_store_that_does_not_answer_ends_the_run_at_the_first(async_engine, tmp_path):
+    """Silent for one prefix, silent for the rest: a dead store costs one wait, not one per
+    queued prefix (R22: no clock over the job is left to cap it)."""
+    for n in range(3):
+        await sql(async_engine, "INSERT INTO deletion_queue (prefix, attempts) "
+                  f"VALUES ('users/{n}/', 1)")
+    images = Counting(tmp_path, ConnectTimeoutError(endpoint_url="https://r2.invalid"))
+    assert await retry_deletions(async_engine, images) == 0
+    assert images.tries == 1
+    assert await sql(async_engine, "SELECT prefix, attempts FROM deletion_queue ORDER BY id") == [
+        ("users/0/", 2), ("users/1/", 1), ("users/2/", 1)]
+
+
+async def test_a_store_that_refuses_one_prefix_does_not_hold_back_the_rest(async_engine,
+                                                                          tmp_path):
+    for n in range(3):
+        await sql(async_engine, "INSERT INTO deletion_queue (prefix, attempts) "
+                  f"VALUES ('users/{n}/', 1)")
+    refusal = ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "DeleteObjects")
+    images = Counting(tmp_path, refusal)
+    assert await retry_deletions(async_engine, images) == 0
+    assert images.tries == 3  # each one tried: a reply from the store says nothing of the next
 
 
 async def _photo_message(async_engine, user_id: int, images) -> str:

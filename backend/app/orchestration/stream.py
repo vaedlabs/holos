@@ -5,7 +5,8 @@
     return sse_response(live.events())                 # the first connection
     return sse_response(follow(store, trace_id, after))  # a reconnect
 
-Every event is saved before it is sent (`SavedSink`), so a reconnect from any worker
+Every event is saved before it is sent (`SavedSink`), except the error that ends a job which
+broke (`LiveSink.end`: the person first, R22), so a reconnect from any worker
 replays what was missed and then follows the live ones from the database. If the
 database can't save an event, the person still gets it live; the request is just no
 longer resumable (logged). A crisis stream is sent without saving (C.16).
@@ -28,6 +29,7 @@ POLL_S = 0.25
 HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
 _END = object()
 INTERRUPTED = {"code": "interrupted", "message": ERRORS["interrupted"]}
+UNAVAILABLE = {"code": "unavailable", "message": ERRORS["unavailable"]}
 
 
 def format_event(event: Event) -> bytes:
@@ -41,12 +43,43 @@ class LiveSink:
 
     def __init__(self) -> None:
         self._queue: asyncio.Queue = asyncio.Queue()
+        self._next = 0
+        # Being saved, so perhaps in the database already: if the job ends now they go first
+        self._saving: tuple[list[Event], bool] = ([], False)
+        self.ended = False
+
+    def claim(self, events: list[Event], final: bool) -> None:
+        self._saving = (events, final)
 
     async def emit(self, events: list[Event], final: bool) -> None:
+        if self.ended:
+            return  # the job was ended while these were being saved
         for event in events:
             self._queue.put_nowait(event)
+            self._next = event[0] + 1
+        self._saving = ([], False)
         if final:
             self._queue.put_nowait(_END)
+            self.ended = True
+
+    def end(self, trace_id: str) -> list[Event]:
+        """The job ended without its final event: send what was being saved, then `error`
+        `unavailable` (unless the final event was among it), and close, so the person is never
+        left waiting on a queue nobody writes to (R22). Not async: it waits on nothing, so a
+        silent database can't hold it back, and it can run in the job task's done-callback,
+        whatever ended the task. What it sent, to be saved the same; empty if it had ended."""
+        if self.ended:
+            return []
+        tail, final = self._saving
+        tail = list(tail)
+        if not final:
+            seq = tail[-1][0] + 1 if tail else self._next
+            tail.append((seq, "error", {"seq": seq, "trace_id": trace_id, **UNAVAILABLE}))
+        for event in tail:
+            self._queue.put_nowait(event)
+        self._queue.put_nowait(_END)
+        self.ended = True
+        return tail
 
     async def events(self) -> AsyncIterator[Event]:
         while (event := await self._queue.get()) is not _END:
@@ -63,6 +96,8 @@ class SavedSink:
 
     async def emit(self, events: list[Event], final: bool) -> None:
         if self.saving:
+            if events:
+                self._live.claim(events, final)
             try:
                 await self._store.append(self._trace_id, events, final=final)
             except RequestEnded:

@@ -77,6 +77,7 @@ from app.orchestration.staging import (
 from app.providers import CallPlan, ImageInput, MalformedOutput, ProviderError, Turn
 from app.providers.base import trim
 from app.storage.context import Sessions, load_context, save_display, save_turn
+from app.storage.deletion import hold_photo
 from app.storage.guest_history import signed
 from app.storage.images import ImageStore, image_key
 from app.storage.profile import unchecked_caveat
@@ -191,15 +192,10 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
 
             # A photo turned down isn't kept: Holos keeps only meal photos (Part E #71)
             key = None if _not_food(results.get("nutrition")) else await _keep_image(job)
-            try:
-                saved = await save_turn(job.principal, job.sessions,
-                                        job.payload.client_request_id, job.payload.message,
-                                        turn, also, image_key=key,
-                                        trace_id=job.admitted.trace_id, said=job.said)
-            except BaseException:
-                if key is not None:  # no message points at it: don't leave it behind
-                    await _forget_image(job, key)
-                raise
+            saved = await save_turn(job.principal, job.sessions,
+                                    job.payload.client_request_id, job.payload.message,
+                                    turn, also, image_key=key,
+                                    trace_id=job.admitted.trace_id, said=job.said)
         await _writes(job, services, saved, hash_, profile, meters)
         if job.principal.user_id is not None:
             await _save_display(job)
@@ -365,23 +361,20 @@ def _turned_down(result: AgentResult) -> AgentResult:
 
 async def _keep_image(job: ChatJob) -> str | None:
     """An account's photo, stored before its message so the message can name it. If
-    storage fails the turn is still saved, without the photo (logged)."""
+    storage fails the turn is still saved, without the photo (logged). It is down for
+    deletion until the turn's own transaction keeps it, so a save that failed, or only
+    seemed to, never loses a saved photo or leaves another behind (R22)."""
     if job.image is None or job.images is None:
         return None
     key = image_key(job.principal.user_id)
     try:
+        async with job.sessions() as session, session.begin():
+            await hold_photo(session, key)
         await job.images.put(key, job.image.data)
     except Exception:
         log.warning("image not stored: trace=%s", job.admitted.trace_id, exc_info=True)
         return None
     return key
-
-
-async def _forget_image(job: ChatJob, key: str) -> None:
-    try:
-        await job.images.delete_prefix(key)
-    except Exception:
-        log.warning("orphan image left: trace=%s", job.admitted.trace_id, exc_info=True)
 
 
 async def _writes(job: ChatJob, services: Services, saved: Saved, hash_: str,

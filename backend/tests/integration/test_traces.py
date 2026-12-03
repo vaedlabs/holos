@@ -11,7 +11,7 @@ from app.agents.schemas import Decision
 from app.data.state_store import StateStore
 from app.observability import background
 from app.observability.tracer import Trace
-from app.orchestration import worker
+from app.orchestration import coordinator, worker
 from app.providers import BadRequest
 from app.providers.fake import Slow
 
@@ -93,9 +93,9 @@ async def test_a_partial_answer_is_not_a_success(store, async_engine):
     assert await sql(async_engine, "SELECT success FROM traces") == [(False,)]
 
 
-async def test_a_request_past_its_hard_limit_is_not_a_success(store, async_engine,
-                                                              monkeypatch):
-    monkeypatch.setattr(worker, "HARD_LIMIT_S", 0.3)
+async def test_a_request_past_its_deadline_is_not_a_success(store, async_engine,
+                                                            monkeypatch):
+    monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.3)
     models = Models(router=[_route("physical")], physical=[Slow(5, _physical("glute_bridge"))])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))

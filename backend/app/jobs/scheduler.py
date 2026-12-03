@@ -8,8 +8,9 @@
 A run holds `pg_try_advisory_xact_lock` on a connection of its own; a process that
 doesn't get it skips the run. The transaction ends with the run, or with the connection,
 so a process that dies never keeps the lock. Each task is its own short transaction on
-the database clock and has its own time limit: one failing or hanging task is logged and
-the rest still run.
+the database clock; a stuck one is ended by the database's statement and lock limits, as an
+error (R22): one failing task is logged and the rest still run. A silent database ends the
+run at the first: each task after it would wait as long again.
 
 Day and month caps roll over by themselves: every spend row and rate window is keyed by
 its period's start (budget.py), so a new day reads a new row and the month's row runs
@@ -38,6 +39,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import limits
+from app.data import watch
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.observability import terms
@@ -49,7 +51,6 @@ from app.storage.retention import expire_photos
 log = logging.getLogger(__name__)
 
 INTERVAL_S = 120
-TASK_LIMIT_S = 60
 LOCK_KEY = 0x486F6C6F73  # "Holos": the job's advisory lock
 FAILURE_WINDOW = timedelta(minutes=5)
 FAILURE_SHARE = 0.10
@@ -118,8 +119,10 @@ class Jobs:
             for name, task in self.tasks().items():
                 REQUEST_ID.set(f"job:{name}")  # its log lines say which task wrote them (R14)
                 try:
-                    done[name] = await asyncio.wait_for(task(), TASK_LIMIT_S)
-                except Exception:
+                    done[name] = await task()
+                except Exception as error:
+                    if watch.silent(error):
+                        raise
                     log.exception("job task failed: %s", name)
                     done[name] = None
         if removed := {name: n for name, n in done.items() if n}:

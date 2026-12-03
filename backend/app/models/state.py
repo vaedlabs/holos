@@ -164,7 +164,8 @@ class Invite(Base):
 
 
 class DeletionQueue(Base):
-    """Object-store prefixes still to delete after an account is removed (Plan C.18)."""
+    """Object-store prefixes still to delete (Plan C.18). `attempts` -1: a turn's photo,
+    off the queue when the turn is saved (storage/deletion.py)."""
 
     __tablename__ = "deletion_queue"
 

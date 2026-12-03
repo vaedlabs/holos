@@ -12,7 +12,17 @@ import boto3
 import pytest
 from botocore.stub import Stubber
 
-from app.storage.images import LOCAL_ROOT, LocalImageStore, S3ImageStore, checked, image_key
+from app.storage.images import (
+    LOCAL_ROOT,
+    S3_CONNECT_TIMEOUT_S,
+    S3_READ_TIMEOUT_S,
+    S3_RETRIES,
+    LocalImageStore,
+    S3ImageStore,
+    checked,
+    image_key,
+    s3_client,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -105,3 +115,15 @@ def test_starting_the_app_makes_no_folder_where_it_starts(tmp_path):
     subprocess.run([sys.executable, "-c", "import app.main"], cwd=tmp_path, check=True,
                    env={**os.environ, "PYTHONPATH": str(backend)}, capture_output=True)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_store_client_ends_a_silent_store_by_its_own_limits():
+    """boto3's own are 60 s to connect, 60 s to read and several attempts: past the request
+    that waits on a photo (R22)."""
+    from types import SimpleNamespace
+
+    cfg = s3_client(SimpleNamespace(url="https://r2.invalid", key="k", secret="s",
+                                    region="auto")).meta.config
+    assert (cfg.connect_timeout, cfg.read_timeout) == (S3_CONNECT_TIMEOUT_S, S3_READ_TIMEOUT_S)
+    assert cfg.retries["total_max_attempts"] == S3_RETRIES + 1  # the first try counts
+    assert (S3_CONNECT_TIMEOUT_S + S3_READ_TIMEOUT_S) * (S3_RETRIES + 1) <= 30

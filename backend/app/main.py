@@ -4,6 +4,7 @@ Run with uvicorn (docs/project/commands.md). Settings are read and checked befor
 (`app/config/settings.py`), so a bad value stops the app here, not on a later request.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -28,7 +29,9 @@ logger = logging.getLogger(__name__)
 async def shutdown(app: FastAPI) -> None:
     """A planned restart takes no new chat requests and lets running ones end, then their
     traces are written (Plan C.5, Part E #34); uvicorn waits for this before the process
-    exits. In this order: the jobs stop, the chat requests drain, the trace writes settle."""
+    exits. In this order: the jobs stop, the chat requests drain, the trace writes settle, and
+    last the database watcher, which is what ends any of them on a lost database (R22)."""
+    from app.data import watch
     from app.jobs import scheduler
     from app.observability import background
     from app.orchestration import worker
@@ -36,13 +39,11 @@ async def shutdown(app: FastAPI) -> None:
     if jobs := getattr(app.state, "jobs", None):
         await scheduler.stop(jobs)
         logger.info("shutdown: jobs stopped")
-    left = await worker.drain()
-    if left:
-        logger.error("shutdown: %d chat requests still running at the hard limit", left)
-    else:
-        logger.info("shutdown: chat requests drained")
+    await worker.drain()
+    logger.info("shutdown: chat requests drained")
     await background.settled()
     logger.info("shutdown: trace writes settled")
+    await asyncio.to_thread(watch.stop)  # it may be mid-ask
 
 
 @asynccontextmanager

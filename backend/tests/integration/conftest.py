@@ -148,7 +148,4 @@ async def _finish_background_work() -> None:
     loop = asyncio.get_running_loop()
     for tasks in (worker._running, background._pending):
         if mine := {t for t in tasks if t.get_loop() is loop}:
-            _, late = await asyncio.wait(mine, timeout=30)
-            for task in late:  # cancelled: its connection rolls back and is returned
-                task.cancel()
-            await asyncio.gather(*late, return_exceptions=True)
+            await asyncio.wait(mine)  # each ends by its own end; a hang stops the run (R22)

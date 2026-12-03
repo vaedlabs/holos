@@ -13,7 +13,6 @@ another's history or counts against its caps. The checks read the last turn, or 
 the tape.
 """
 
-import asyncio
 import json
 import re
 import tempfile
@@ -28,6 +27,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from evalkit import Scenario, Tape, TurnResult
 from fastapi import FastAPI
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.agents.schemas import UserProfile
@@ -37,6 +37,7 @@ from app.config.settings import Settings, get_settings
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.dependencies import get_db_sessions, get_state_store, get_stream_store
+from app.observability import background
 from app.orchestration import coordinator, worker
 from app.orchestration.principal import Principal, csrf_token
 from app.orchestration.services import build_services, get_services
@@ -49,6 +50,10 @@ from .wiring import Seen, TapeProvider, TapeSearch
 
 BOUNDARY = "evalsboundary"
 TOLD = re.compile(r"It's \w+ \d+ \w+ \d{4}, [^.]+ for this person")
+# Causes only a clock produces (R22). Not `deadline_waiting`: the tape's own record of a
+# call cut off live. Not `circuit_open`: recorded failures can open the breaker
+CLOCK_CAUSES = frozenset({"no_time_left", "queue_full", "no_first_output", "output_stopped",
+                          "deadline_writing"})
 EMPTY_PROFILE = {"condition_ids": [], "allergen_tags": [], "diet_tags": [], "notes": ""}
 
 
@@ -146,9 +151,12 @@ class HolosTarget:
                     # the stream's end: where a turn's error event is
                     raise RuntimeError(f"turn {number} not answered: HTTP "
                                        f"{response.status_code} {response.text[-400:]}")
-                if running := worker.tasks():  # the request runs as its own task: its end
-                    await asyncio.wait(running)
+                # The request runs as its own task: wait for its end and read how it ended
+                if ended_badly := await worker.settle():
+                    raise RuntimeError(f"turn {number}: a task ended badly: {ended_badly}")
                 events = _events(response.text)
+                if tape.mode == "replay":
+                    await self._no_clock_decided(events, number)
                 every += events
                 done = [d for n, d in events if n == "done"]
                 if done and done[-1].get("said") and done[-1].get("turn"):  # a guest's, signed
@@ -161,6 +169,22 @@ class HolosTarget:
                              every, {**EMPTY_PROFILE, **profile} if profile else None)
         return TurnResult(data=result, interventions=_interventions(result),
                           transcript=_transcript(scenario, result))
+
+    async def _no_clock_decided(self, events: list[tuple[str, dict]], number: int) -> None:
+        """In a replay the tape answers every call at once, so only a clock reading the
+        machine's own speed could start a backup or cut a call off: name it, rather than
+        let it show as a stale recording or another verdict (R22)."""
+        await background.settled()
+        trace_ids = {d.get("trace_id") for _, d in events} - {None}
+        async with self.engine.connect() as conn:
+            rows = (await conn.execute(
+                text("SELECT steps->'attempts' FROM traces WHERE trace_id = ANY(:t)"),
+                {"t": list(trace_ids)})).scalars().all()
+        decided = [f"{a['call']} {a['role']} {a['outcome']}" for attempts in rows
+                   for a in attempts or []
+                   if a["role"] == "backup" or a["outcome"] in CLOCK_CAUSES]
+        if decided:
+            raise RuntimeError(f"turn {number}: a clock decided in replay: {decided}")
 
     async def _principal(self, kind: str, profile: dict | None = None) -> Principal:
         ipk = f"evals-{uuid.uuid4().hex}"
@@ -202,7 +226,7 @@ class HolosTarget:
                    "x-csrf-token": csrf_token(principal.raw_session_id, self.settings)}
         transport = httpx.ASGITransport(app=app, client=(network, 50000))
         async with httpx.AsyncClient(transport=transport,
-                                     base_url="http://evals", timeout=180,
+                                     base_url="http://evals", timeout=None,
                                      cookies=cookies) as client:
             return await client.post("/agents/chat/stream", content=_form(payload),
                                       headers=headers)

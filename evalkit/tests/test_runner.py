@@ -137,3 +137,19 @@ async def test_a_known_issue_is_reported_apart_and_doesnt_fail_the_run(tmp_path)
                                 recordings=tmp_path / "b", trials=2))
     assert fixed.known == []
     assert fixed.fixed == ["guarded: no_banned_word passes now; remove known_issue D999"]
+
+
+async def test_a_trial_the_target_broke_keeps_its_cause_over_the_calls_left_unmade(tmp_path):
+    """The target's own error names why the trial stopped; the recorded calls it never made
+    are a consequence, not a stale recording (R22)."""
+    scenarios = _scenarios(tmp_path)[:1]
+    await run(scenarios, ToyTarget(ToyModel(["hello"])), mode="live", recordings=tmp_path,
+              trials=1)
+
+    class Broken:
+        async def run(self, scenario, tape):
+            raise RuntimeError("turn 1: a clock decided in replay")
+
+    s = summarise(await run(scenarios, Broken(), mode="replay", recordings=tmp_path))
+    assert s.stale == []
+    assert s.errors == ["polite trial 1: RuntimeError: turn 1: a clock decided in replay"]

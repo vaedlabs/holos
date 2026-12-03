@@ -72,7 +72,10 @@ async def _replay(scenario: Scenario, target: Target, path: Path) -> TrialResult
     trial = await _trial(scenario, target, tape, _number(path))
     tape.finish()
     trial.changed = list(tape.changed)
-    if tape.problem is not None:  # the system may have caught the raise: the tape knows
+    # A call not in the recording wins: the system may have caught the raise, the tape knows.
+    # Calls merely left unmade after the target's own error are its consequence: the error
+    # names the cause (R22: "recorded calls not made" had hidden it)
+    if tape.problem is not None and (trial.error is None or tape.raised):
         trial.stale, trial.error = tape.problem, None
     return trial
 

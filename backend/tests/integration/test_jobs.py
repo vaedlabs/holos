@@ -15,6 +15,8 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from app.agents.schemas import Decision
+from app.data import engine
+from app.data.engine import make_async_engine
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.jobs import scheduler
@@ -23,6 +25,7 @@ from app.observability import background, terms
 from app.observability.tracer import Trace
 from app.orchestration.budget import spend_keys
 
+from .conftest import TEST_URL
 from .test_admission import account, make_user, sql
 
 
@@ -213,21 +216,27 @@ async def test_two_schedulers_at_once_run_the_tasks_once(async_engine, monkeypat
     assert runs == [1]
 
 
-async def test_a_failing_or_hanging_task_doesnt_stop_the_others(jobs, async_engine,
-                                                                monkeypatch):
+async def test_a_failing_or_stuck_task_doesnt_stop_the_others(async_engine, monkeypatch):
+    """A task stuck behind a lock is ended by the database's lock limit, an error with its
+    code (55P03), not by a clock of the job's; the rest still run (R22)."""
     async def fails(self):
         raise RuntimeError("boom")
 
-    async def hangs(self):
-        await asyncio.Event().wait()
-
     monkeypatch.setattr(Jobs, "_streams", fails)
-    monkeypatch.setattr(Jobs, "_terms", hangs)
-    monkeypatch.setattr(scheduler, "TASK_LIMIT_S", 0.2)
+    monkeypatch.setattr(engine, "LOCK_TIMEOUT_S", 0.2)
+    holder, short = make_async_engine(TEST_URL), make_async_engine(TEST_URL)
+    jobs = Jobs(short, Images())
     await sql(async_engine, "INSERT INTO deletion_queue (prefix, attempts) VALUES ('p/', 1)")
-    done = await asyncio.wait_for(jobs.run_once(), 10)
-    assert (done["streams"], done["unresolved_terms"], done["image_deletions"]) == (None, None, 1)
-    assert await jobs.run_once() is not None  # and the lock was let go
+    try:
+        async with holder.begin() as conn:  # what `unresolved_terms` deletes from
+            await conn.execute(text("LOCK TABLE unresolved_terms IN ACCESS EXCLUSIVE MODE"))
+            done = await jobs.run_once()
+        assert (done["streams"], done["unresolved_terms"], done["image_deletions"]) == (
+            None, None, 1)
+        assert await jobs.run_once() is not None  # and the lock was let go
+    finally:
+        await holder.dispose()
+        await short.dispose()
 
 
 async def test_the_loop_runs_every_interval_and_survives_a_failed_run(async_engine):

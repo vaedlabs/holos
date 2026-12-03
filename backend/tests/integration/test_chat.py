@@ -7,9 +7,11 @@ the turn, guests store nothing; the request outlives its connection; a repeated
 import asyncio
 import json
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
+import anyio
 import httpx
 import pytest
 import pytest_asyncio
@@ -24,6 +26,7 @@ from app.agents.schemas import (
     PracticeItem,
     RouterReply,
 )
+from app.config.limits import PHOTO_HELD
 from app.config.settings import get_settings
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
@@ -46,6 +49,7 @@ from app.orchestration.services import (
     Services,
     get_services,
 )
+from app.orchestration.stream import LiveSink, follow
 from app.providers import (
     AccountFailure,
     BadRequest,
@@ -62,7 +66,8 @@ from app.providers import (
 from app.providers.fake import Slow
 from app.routers import chat
 from app.routers.errors import ApiError, api_error_handler
-from app.storage.images import LocalImageStore
+from app.storage.deletion import hold_photo, keep_photo, retry_deletions
+from app.storage.images import LocalImageStore, image_key
 
 from .test_admission import APP, account, guest, seed_spend, settings, sql
 from .test_intake import form
@@ -81,8 +86,9 @@ async def requests_finish(async_engine):
     database is emptied, or the emptying waits on their open transactions."""
     worker._reset_for_tests()
     yield
-    await asyncio.wait_for(_settled(), 10)
+    ended_badly = await worker.settle()  # each by its own end (R22)
     worker._reset_for_tests()
+    assert not ended_badly, ended_badly
 
 
 # --- Scripted models ---
@@ -190,8 +196,7 @@ def _names(events) -> list[str]:
 
 async def _settled():
     """Wait for spawned requests to finish (the response already has their events)."""
-    while worker.running():
-        await asyncio.sleep(0.01)
+    await worker.settle()
 
 
 # --- A guest's request from start to end ---
@@ -673,8 +678,8 @@ async def test_a_dropped_connection_does_not_stop_the_request(store, async_engin
     first = await asyncio.wait_for(received.get(), 5)
     assert b"event: accepted" in first["body"]
     disconnect.set()  # the phone switches networks
-    await asyncio.wait_for(task, 5)
-    await asyncio.wait_for(_settled(), 5)
+    await task
+    await _settled()
     # The coach still answered; every event was saved for the reconnect
     assert len(models.fakes["physical"].calls) == 1
     saved = await sql(async_engine, "SELECT event FROM stream_events ORDER BY seq")
@@ -689,10 +694,85 @@ async def test_a_planned_restart_lets_running_requests_finish(store, async_engin
     running = asyncio.create_task(_post(app, me, _payload()))
     while not worker.running():
         await asyncio.sleep(0.01)
-    left = await worker.drain(timeout=5)
-    assert left == 0 and _names(_events(await running))[-1] == "done"
+    await worker.drain()
+    assert _names(_events(await running))[-1] == "done"
     refused = await _post(app, other, _payload())
     assert refused.status_code == 503 and refused.json()["code"] == "server_busy"
+
+
+async def test_a_job_stuck_past_its_deadline_and_grace_is_cancelled_and_its_stream_ended(
+        store, async_engine, monkeypatch, caplog):
+    """The person was promised an answer or an error within the deadline. A job waiting on
+    something with no code is cancelled at its await by the scope over the whole job, a grace
+    after the deadline: the stream ends with `unavailable` (live and saved), the job's task
+    is gone, and the log's traceback names where it waited (R22)."""
+    monkeypatch.setattr(worker, "DEADLINE_GRACE_S", 0.2)
+    monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.2)
+
+    async def waits_for_ever(job, services):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "run_chat", waits_for_ever)
+    events = _events(await _post(_app(store, async_engine, Models()), await guest(store),
+                                 _payload()))
+    assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "unavailable"
+    assert await worker.settle() == []  # the job ended on its own account, not by a bug
+    assert not [t for t in worker._running if not t.done()]  # nothing left waiting
+    saved = await sql(async_engine, "SELECT event, data->>'code' FROM stream_events ORDER BY seq")
+    assert saved == [("accepted", None), ("error", "unavailable")]
+    assert "waits_for_ever" in caplog.text and "a wait with no code" in caplog.text
+    assert await sql(async_engine, "SELECT count(*) FROM inflight_leases") == [(0,)]  # released
+
+
+async def test_a_job_stuck_in_a_worker_thread_is_cancelled_too(store, async_engine,
+                                                              monkeypatch):
+    """Storage calls wait in a worker thread, which Python can't stop and AnyIO shields from
+    its own scopes: the job's task is still cancelled (the thread is abandoned, and the
+    store's own limits end it, R22)."""
+    monkeypatch.setattr(worker, "DEADLINE_GRACE_S", 0.2)
+    monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.2)
+    release = threading.Event()
+
+    async def waits_in_a_thread(job, services):
+        await anyio.to_thread.run_sync(lambda: release.wait(30))
+
+    monkeypatch.setattr(worker, "run_chat", waits_in_a_thread)
+    try:
+        events = _events(await _post(_app(store, async_engine, Models()), await guest(store),
+                                     _payload()))
+    finally:
+        release.set()  # let the abandoned thread end before the test's loop does
+    assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "unavailable"
+    await worker.settle()
+    await asyncio.sleep(0.1)
+
+
+async def test_a_timeout_of_the_jobs_own_is_not_taken_for_the_deadline_scope(
+        store, async_engine, monkeypatch, caplog):
+    async def times_out_itself(job, services):
+        raise TimeoutError("its own")
+
+    monkeypatch.setattr(worker, "run_chat", times_out_itself)
+    events = _events(await _post(_app(store, async_engine, Models()), await guest(store),
+                                 _payload()))
+    assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "unavailable"
+    assert "chat worker failed" in caplog.text and "a wait with no code" not in caplog.text
+
+
+async def test_a_job_that_ends_within_the_grace_is_not_cut_off(store, async_engine,
+                                                               monkeypatch):
+    """Composing and saving follow the deadline: the grace is theirs."""
+    monkeypatch.setattr(worker, "DEADLINE_GRACE_S", 2)
+    monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.2)
+
+    async def late_but_whole(job, services):
+        await asyncio.sleep(0.4)  # past the deadline, inside the grace
+        await job.composer.error("busy")
+
+    monkeypatch.setattr(worker, "run_chat", late_but_whole)
+    events = _events(await _post(_app(store, async_engine, Models()), await guest(store),
+                                 _payload()))
+    assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "busy"
 
 
 async def test_a_long_request_keeps_its_lease_and_says_it_is_still_working(
@@ -914,6 +994,7 @@ async def test_an_accounts_photo_is_kept_under_its_key(store, async_engine, tmp_
     await _settled()
     [(key,)] = await sql(async_engine, "SELECT image_path FROM conversation_messages "
                          "WHERE role = 'user'")
+    assert await sql(async_engine, "SELECT count(*) FROM deletion_queue") == [(0,)]
     assert key.startswith(f"users/{me.user_id}/") and key.endswith(".jpg")
     stored = await images.get(key)
     assert stored[:2] == b"\xff\xd8"  # the cleaned JPEG, not the upload
@@ -958,13 +1039,52 @@ async def test_a_turn_that_isnt_saved_leaves_no_photo(store, async_engine, tmp_p
                                  me, _payload("is this ok?"), image=photo))
     await _settled()
     assert events[-1][0] == "error"
+    images = LocalImageStore(tmp_path)
+    assert await retry_deletions(async_engine, images) == 0  # its turn may still be running
+    await sql(async_engine, "UPDATE deletion_queue SET created_at = now() - :age", age=PHOTO_HELD)
+    assert await retry_deletions(async_engine, images) == 1
     assert list(tmp_path.rglob("*.jpg")) == []
 
 
-async def test_a_request_past_its_hard_limit_stops_its_coaches(store, async_engine,
-                                                               monkeypatch):
-    """No model call goes on, and is paid for, after the person got the error."""
-    monkeypatch.setattr(worker, "HARD_LIMIT_S", 0.3)
+async def test_a_turn_saved_after_its_photo_was_deleted_names_no_photo(store, async_engine,
+                                                                      tmp_path):
+    """The job took it (held too long): the turn is saved without it."""
+    class Swept(LocalImageStore):
+        async def put(self, key, data):
+            await super().put(key, data)
+            await sql(async_engine, "UPDATE deletion_queue SET created_at = now() - :age",
+                      age=PHOTO_HELD)
+            assert await retry_deletions(async_engine, self) == 1
+
+    me = await account(store, async_engine)
+    models, photo = _photo_turn()
+    events = _events(await _post(_app(store, async_engine, models, Swept(tmp_path)), me,
+                                 _payload("is this ok?"), image=photo))
+    await _settled()
+    assert events[-1][0] == "done" and list(tmp_path.rglob("*.jpg")) == []
+    assert await sql(async_engine, "SELECT role, image_path FROM conversation_messages "
+                     "ORDER BY id") == [("user", None), ("assistant", None)]
+
+
+async def test_a_photo_whose_turn_is_being_saved_is_left_alone(async_engine, tmp_path):
+    """Held by the save's lock however long that takes: kept if it commits."""
+    images, key = LocalImageStore(tmp_path), image_key(1)
+    await images.put(key, b"jpg")
+    async with async_engine.begin() as conn:
+        await hold_photo(conn, key)
+    await sql(async_engine, "UPDATE deletion_queue SET created_at = now() - :age", age=PHOTO_HELD)
+    async with async_engine.begin() as saving:
+        assert await keep_photo(saving, key)
+        await retry_deletions(async_engine, images)
+    assert await images.get(key) == b"jpg"
+    assert await sql(async_engine, "SELECT count(*) FROM deletion_queue") == [(0,)]
+
+
+async def test_a_request_past_its_deadline_stops_its_coaches(store, async_engine,
+                                                             monkeypatch):
+    """No model call goes on, and is paid for, after the person got the error: each call
+    ends by the request's deadline (R22: no clock of Holos's own over the whole turn)."""
+    monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.3)
     answered = []
 
     def late(call):
@@ -992,9 +1112,8 @@ async def test_a_bug_in_a_request_ends_its_stream_and_frees_its_slot(store, asyn
 
     monkeypatch.setattr(worker, "run_chat", broken)
     me = await guest(store)
-    # Bounded: without the error event the stream would stay open
-    response = await asyncio.wait_for(_post(_app(store, async_engine, Models()), me,
-                                            _payload()), 10)
+    # Without the error event the stream would stay open: the run's guard stops the test
+    response = await _post(_app(store, async_engine, Models()), me, _payload())
     events = _events(response)
     await _settled()
     assert events[-1] == ("error", {**events[-1][1], "code": "unavailable"})
@@ -1005,3 +1124,42 @@ async def test_a_bug_in_a_request_ends_its_stream_and_frees_its_slot(store, asyn
     models = Models(router=[_route("physical")], physical=[_physical("plank")])
     assert _names(_events(await _post(_app(store, async_engine, models), me,
                                       _payload())))[-1] == "done"
+
+
+class _Stop(BaseException):
+    """Not an Exception: what a job's own `except Exception` lets through."""
+
+
+@pytest.mark.parametrize("how", ["cancelled", "base_exception"])
+async def test_a_job_ended_any_other_way_ends_its_streams_at_once(store, async_engine,
+                                                                  monkeypatch, how):
+    """However the job's task ends, its end ends the person's stream and the saved one:
+    the person and a reconnect get `unavailable` then, with no clock (R22). Before, the
+    live stream waited for ever and a reconnect until the heartbeat was missed."""
+    async def ends_oddly(job, services):
+        if how == "cancelled":
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        raise _Stop("not an Exception")
+
+    monkeypatch.setattr(worker, "run_chat", ends_oddly)
+    events = _events(await _post(_app(store, async_engine, Models()), await guest(store),
+                                 _payload()))
+    ended_badly = await worker.settle()
+    assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "unavailable"
+    assert len(ended_badly) == 1 and ("cancelled" if how == "cancelled" else "_Stop") in (
+        ended_badly[0])
+    trace_id = events[0][1]["trace_id"]
+    saved = [(seq, name, data["code"] if name == "error" else None) async for seq, name, data
+             in follow(StreamStore(async_engine), trace_id, -1)]
+    assert saved == [(0, "accepted", None), (1, "error", "unavailable")]
+
+
+async def test_a_job_cancelled_before_it_starts_ends_its_stream():
+    live = LiveSink()
+    task = worker.spawn(asyncio.sleep(10), live, None, "tr_never")
+    task.cancel()
+    events = [event async for event in live.events()]
+    assert await worker.settle() == [f"{task.get_name()}: cancelled"]
+    assert [(seq, name, data["code"]) for seq, name, data in events] == [
+        (0, "error", "unavailable")]

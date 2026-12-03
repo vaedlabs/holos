@@ -53,10 +53,12 @@ def record(engine: AsyncEngine, outcome: Outcome) -> asyncio.Task:
     return task
 
 
-async def settled(timeout: float = 10) -> None:
+async def settled() -> None:
+    """Every write ended: each ends by its own end, the database's limits ending a stuck
+    one with an error, the watcher one on a lost database (R22)."""
     loop = asyncio.get_running_loop()
     if mine := {t for t in _pending if t.get_loop() is loop}:  # another loop's can't be awaited
-        await asyncio.wait(mine, timeout=timeout)
+        await asyncio.wait(mine)
 
 
 async def _write(engine: AsyncEngine, outcome: Outcome) -> None:

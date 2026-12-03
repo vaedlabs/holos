@@ -95,6 +95,7 @@ class Replayer:
         self._seen: defaultdict[str, int] = defaultdict(int)
         self._answered: set[tuple[str, int]] = set()  # (kind, group) that got an answer
         self.problem: str | None = None  # the first mismatch; the app may swallow the raise
+        self.raised = False  # a call the recording didn't have: Stale was raised
         self.changed: list[str] = []  # calls whose request differs from the recorded one
 
     @classmethod
@@ -132,6 +133,7 @@ class Replayer:
     def _stale(self, message: str) -> None:
         if self.problem is None:
             self.problem = message
+        self.raised = True
         raise Stale(message)
 
 

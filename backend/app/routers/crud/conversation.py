@@ -6,8 +6,8 @@ photo arrives with its message.
     DELETE /conversation/messages               → the history and its photos
 
 The image read and the clear are async: they wait on the image store, not on the sync
-pool. The clear removes messages in one transaction and photos after it; a photo that
-fails to go is queued for the job (deletion_queue, C.18).
+pool. The clear removes messages and queues their photos (deletion_queue, C.18) in one
+transaction, then deletes the photos; any left are the job's.
 """
 
 import logging
@@ -33,7 +33,7 @@ from app.models.conversation_message import ConversationMessage
 from app.models.user import User
 from app.orchestration.principal import Principal
 from app.routers.errors import ApiError
-from app.storage.deletion import delete_or_queue
+from app.storage.deletion import delete_queued, queue_deletions
 from app.storage.images import ImageStore, user_prefix
 
 log = logging.getLogger(__name__)
@@ -133,9 +133,9 @@ async def clear_conversation_history(
 ) -> None:
     mine = ConversationMessage.user_id == current_user.id
     async with sessions() as session, session.begin():
-        keys = list(await session.scalars(select(ConversationMessage.image_path).where(
-            mine, ConversationMessage.image_path.is_not(None))))
-        await session.execute(delete(ConversationMessage).where(mine))
-    # After the commit, like account deletion (C.18): a failed image delete is queued
-    for key in keys:
-        await delete_or_queue(engine, images, key)
+        keys = [key for key in await session.scalars(
+            delete(ConversationMessage).where(mine).returning(ConversationMessage.image_path))
+            if key is not None]
+        ids = await queue_deletions(session, keys)
+    # After the commit, like account deletion (C.18): what isn't deleted now is the job's
+    await delete_queued(engine, images, ids)

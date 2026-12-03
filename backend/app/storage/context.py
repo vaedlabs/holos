@@ -27,6 +27,7 @@ from app.data.repositories.profile import ProfileRepository
 from app.data.state_store import card_states
 from app.models import ConversationMessage
 from app.orchestration.principal import Principal
+from app.storage.deletion import keep_photo
 from app.storage.guest_history import verified
 from app.storage.profile import Resolved, resolve_profile, with_note_terms
 
@@ -88,6 +89,8 @@ async def save_turn[T](principal: Principal, sessions: Sessions,
     (Part E #51); the coach reads it on the turn ("[10:00 am · already answered]"). Else
     the database's now, seconds later."""
     async with sessions() as session, session.begin():
+        if image_key is not None and not await keep_photo(session, image_key):
+            image_key = None  # deleted by the job: never a link to a photo that isn't there
         messages = MessageRepository(session, principal.user_id)
         await messages.add("user", message, image_path=image_key,
                            client_request_id=client_request_id, created_at=said)

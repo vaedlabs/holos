@@ -39,14 +39,16 @@ from ..test_admission import APP, settings, sql
 from ..test_intake import form
 
 K = 0.02  # 90 s → 1.8 s; DB calls (a few ms) stay small against the shortest, 0.1 s
-HARD_LIMIT_GAP_S = 1.0  # not scaled: see scale_time
+# After the deadline, for work that K doesn't shrink (composing, saving): scaled, 5 s
+# became 0.1 s and a slow machine crossed it
+DEADLINE_GAP_S = 1.0
 
 # Every time rule on the chat path, by module (data limits such as a workout's longest
 # duration and Retry-After header values are not times to scale)
 TIMES = {
     coordinator: ("ROUTING_DEADLINE_S", "AGENT_DEADLINE_S", "REQUEST_DEADLINE_S",
                   "LOGGED_NOTE_S", "READER_S"),
-    worker: ("HARD_LIMIT_S", "HEARTBEAT_S"),
+    worker: ("HEARTBEAT_S",),
     composer: ("STILL_WORKING_S",),
     stream_store: ("DEAD_AFTER_S",),
     stream: ("PING_S",),
@@ -73,10 +75,6 @@ def scale_time(monkeypatch) -> None:
     for module, names in SPEEDS.items():
         for name in names:
             monkeypatch.setattr(module, name, scaled(getattr(module, name)))
-    # The hard limit's gap after the deadline is for work that K doesn't shrink (composing,
-    # saving): scaled, 5 s became 0.1 s and a slow machine crossed it. The limit itself has
-    # its own test (test_chat.py)
-    monkeypatch.setattr(worker, "HARD_LIMIT_S", coordinator.REQUEST_DEADLINE_S + HARD_LIMIT_GAP_S)
     for cls in (PhysicalAgent, NutritionAgent, MentalAgent):
         for name in COACH_SPEEDS:
             if getattr(cls, name, None) is not None:
@@ -182,14 +180,10 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
                dropped=disconnect.is_set())
 
 
-async def settled(limit: float = 10.0) -> bool:
-    """Every spawned request has ended."""
-    end = time.monotonic() + limit
-    while worker.running():
-        if time.monotonic() > end:
-            return False
-        await asyncio.sleep(0.01)
-    return True
+async def settled() -> list[str]:
+    """Every spawned request has ended, each by its own end (a hang stops the run, R22);
+    the ones that ended by a cancel or an exception."""
+    return await worker.settle()
 
 
 TERMINAL = ("done", "error")
@@ -201,8 +195,8 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
     `bugs`: the app's ERROR log lines during the run (a caught crash is still a crash).
     A crisis stream isn't saved (C.16): a dropped one has nothing to check here."""
     problems: list[str] = []
-    if not await settled():
-        problems.append("a request still runs after 10 s (hard limit not kept)")
+    if ended_badly := await settled():
+        problems.append(f"tasks ended badly: {ended_badly}")
     if crisis and run.dropped:
         return problems + [f"app error logged: {b}" for b in bugs]
     names = [n for n, _ in run.events]
@@ -226,8 +220,9 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
     if not run.dropped and not crisis and [(s, e) for s, e in rows] != list(
             zip(seqs, names, strict=False)):
         problems.append(f"saved events differ from sent: {len(rows)} saved, {len(names)} sent")
-    if run.elapsed > worker.HARD_LIMIT_S + 1.0 and not run.dropped:
-        problems.append(f"took {run.elapsed:.2f} s, hard limit {worker.HARD_LIMIT_S:.2f} s")
+    limit = coordinator.REQUEST_DEADLINE_S + DEADLINE_GAP_S
+    if run.elapsed > limit and not run.dropped:
+        problems.append(f"took {run.elapsed:.2f} s, the deadline and its gap {limit:.2f} s")
     # The trace, written after the end
     trace = None
     for _ in range(100):

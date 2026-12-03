@@ -382,16 +382,43 @@ failures:
       - tests/integration/test_writes.py::test_a_failed_sentence_leaves_the_save_and_the_stream_whole
     seen_live: null
 
-  - id: provider.hard_limit
+  - id: provider.request_deadline
     layer: provider
-    what: A request passes its hard limit (90 s).
+    what: A request reaches its deadline (90 s).
     cause: none
-    handling: Its coaches are cancelled; the trace isn't a success.
+    handling: Every call ends by the deadline, so no coach runs on (R22); the trace isn't a success.
     person_sees: What is ready, or an error.
     code: null
     tests:
-      - tests/integration/test_chat.py::test_a_request_past_its_hard_limit_stops_its_coaches
-      - tests/integration/test_traces.py::test_a_request_past_its_hard_limit_is_not_a_success
+      - tests/integration/test_chat.py::test_a_request_past_its_deadline_stops_its_coaches
+      - tests/integration/test_traces.py::test_a_request_past_its_deadline_is_not_a_success
+    seen_live: null
+
+  - id: process.job_ended_without_final_event
+    layer: process
+    what: A request's task ends without its final event (cancelled, before or after it started, or ended by an exception that isn't an Exception).
+    cause: none
+    handling: The task's end sends error unavailable at once, live and saved for a reconnect; logged with the cause (R22).
+    person_sees: Holos couldn't answer right now. Please try again.
+    code: unavailable
+    tests:
+      - tests/integration/test_chat.py::test_a_job_ended_any_other_way_ends_its_streams_at_once
+      - tests/integration/test_chat.py::test_a_job_cancelled_before_it_starts_ends_its_stream
+    seen_live: "CI and a local probe, 1 Dec 2026 (R22): a request ended by pytest-timeout's exception left its stream open"
+
+  - id: process.job_stuck_past_deadline
+    layer: process
+    what: A request's job is still running after its deadline and grace, so it waits on something with no code to end it (a defect).
+    cause: bug
+    handling: At the scope over the whole job (an absolute deadline plus 5 s) the person gets unavailable and the job is cancelled at its await, logged with the traceback that names where it waited (on a silent database the cancel takes psycopg up to 10 s more); then the error is saved and the lease released (R22). A call stuck in a worker thread is cancelled too, the thread abandoned until the client's own limits end it.
+    person_sees: Holos couldn't answer right now, within the deadline plus the grace.
+    code: unavailable
+    tests:
+      - tests/integration/test_chat.py::test_a_job_stuck_past_its_deadline_and_grace_is_cancelled_and_its_stream_ended
+      - tests/integration/test_chat.py::test_a_job_stuck_in_a_worker_thread_is_cancelled_too
+      - tests/integration/test_chat.py::test_a_job_that_ends_within_the_grace_is_not_cut_off
+      - tests/integration/test_chat.py::test_a_timeout_of_the_jobs_own_is_not_taken_for_the_deadline_scope
+      - tests/unit/test_deadline_scope.py::test_a_job_stuck_past_its_deadline_and_grace_is_cancelled_under_uvloop
     seen_live: null
 
   - id: provider.bug
@@ -616,6 +643,49 @@ failures:
       - tests/integration/test_database_down.py::test_a_full_connection_pool
     seen_live: null
 
+  - id: data.stuck
+    layer: data
+    what: A query or a lock wait that goes on in a database that answers.
+    cause: none
+    handling: Postgres ends it past its statement or lock limit (SQLSTATE 57014, 55P03; engine.py); the caller handles the error like any database failure (R22).
+    person_sees: Depends on the step; a crisis turn's helplines and done still go.
+    code: null
+    tests:
+      - tests/integration/test_crisis_history.py::test_a_save_the_database_holds_still_ends_the_stream
+      - tests/integration/test_jobs.py::test_a_failing_or_stuck_task_doesnt_stop_the_others
+    seen_live: null
+
+  - id: data.silent
+    layer: data
+    what: The database stops answering without closing the connection (frozen, or the network lost), while a statement, a commit, a rollback or the pool's ping waits.
+    cause: none
+    handling: A thread asks over its own connection (watch.py); after 3 asks without an answer the wait ends with DatabaseSilent (a new connection by its own timeout), the pool drops the connection, and a slow statement that is alive goes on. A commit lost like this may have been applied.
+    person_sees: Chat, an error at the latest at the deadline and grace; a crisis turn its helplines at once and then done; other routes 503 server_busy.
+    code: null
+    tests:
+      - tests/integration/test_database_silent.py::test_a_silent_database_ends_the_wait
+      - tests/integration/test_database_silent.py::test_a_silent_database_ends_the_wait_on_the_sync_pool
+      - tests/integration/test_database_silent.py::test_the_pools_ping_and_a_new_connection_end_too
+      - tests/integration/test_database_silent.py::test_a_slow_statement_that_is_alive_goes_on
+      - tests/integration/test_database_silent.py::test_a_chat_turn_gets_its_error_first_then_is_cleaned_up
+      - tests/integration/test_database_silent.py::test_a_crisis_turn_ends_with_done
+      - tests/integration/test_database_silent.py::test_a_job_run_ends_at_the_first_silent_task
+      - tests/integration/test_database_silent.py::test_trace_writes_and_shutdown_end
+      - tests/integration/test_database_silent.py::test_a_crud_route_answers_busy
+    seen_live: null
+
+  - id: data.connection_lost
+    layer: data
+    what: One connection's query or reply is lost, or one backend freezes, while the database answers.
+    cause: none
+    handling: ConnectionLost after 3 asks find the backend gone or idle; StatementStuck at 45 s for work a person waits for (a frozen backend looks at work). A frozen backend under a long statement isn't detected.
+    person_sees: As data.silent.
+    code: null
+    tests:
+      - tests/integration/test_database_silent.py::test_one_connections_lost_traffic_ends_that_one_only
+      - tests/integration/test_database_silent.py::test_a_statement_past_the_limit_of_work_a_person_waits_for
+    seen_live: null
+
   - id: data.confirm_race
     layer: data
     what: Two confirms of one entry at once, or its save fails.
@@ -655,24 +725,43 @@ failures:
 
   - id: storage.photo_not_stored
     layer: storage
-    what: Storing an account's chat photo fails.
+    what: Storing an account's chat photo fails, or the store doesn't answer.
     cause: none
-    handling: The turn is saved without the photo (logged).
+    handling: The turn is saved without the photo (logged); a silent store is ended by the client's own connect and read limits, at most 2 attempts (R22).
     person_sees: Their answer.
     code: null
     tests:
       - tests/integration/test_chat.py::test_a_photo_storage_failure_keeps_the_turn
+      - tests/unit/test_image_store.py::test_the_store_client_ends_a_silent_store_by_its_own_limits
+    seen_live: null
+
+  - id: storage.turn_not_saved
+    layer: storage
+    what: A turn's photo is stored and its save fails, or its commit is lost and may have been applied.
+    cause: none
+    handling: The photo is down for deletion before it is stored and off the queue in the transaction that saves the turn; what the database kept decides, and the 2-minute job deletes one no turn kept after 10 minutes (R22).
+    person_sees: An error. If the commit was applied, the turn with its photo is in their history.
+    code: unavailable
+    tests:
+      - tests/integration/test_database_silent.py::test_a_lost_commit_of_a_turn_keeps_its_photo
+      - tests/integration/test_chat.py::test_a_turn_that_isnt_saved_leaves_no_photo
+      - tests/integration/test_chat.py::test_a_turn_saved_after_its_photo_was_deleted_names_no_photo
+      - tests/integration/test_chat.py::test_a_photo_whose_turn_is_being_saved_is_left_alone
     seen_live: null
 
   - id: storage.delete_fails
     layer: storage
-    what: Deleting an account's images fails.
+    what: Deleting an account's or a cleared chat's images fails, or the deletion's commit is lost and may have been applied.
     cause: none
-    handling: The account is gone at once; the prefix is queued and the 2-minute job retries it.
+    handling: The account is gone at once; its images are queued in the same transaction (R22), and the 2-minute job deletes any left; a store that doesn't answer ends a run at the first (R22), a store that refuses one prefix doesn't hold back the rest.
     person_sees: Their account is deleted.
     code: null
     tests:
       - tests/integration/test_delete_account.py::test_a_failed_image_delete_is_queued_and_the_job_clears_it
+      - tests/integration/test_delete_account.py::test_a_store_that_does_not_answer_ends_the_run_at_the_first
+      - tests/integration/test_delete_account.py::test_a_store_that_refuses_one_prefix_does_not_hold_back_the_rest
+      - tests/integration/test_database_silent.py::test_a_lost_commit_of_a_deletion_leaves_no_photo
+      - tests/integration/test_database_silent.py::test_a_database_lost_after_a_deletion_commits_is_the_jobs_to_finish
       - tests/integration/test_jobs.py::test_streams_terms_and_queued_image_deletions
     seen_live: null
 
@@ -729,13 +818,13 @@ failures:
 
   - id: jobs.task_fails
     layer: jobs
-    what: A job task fails or hangs.
+    what: A job task fails or is stuck on the database.
     cause: none
-    handling: Logged; each task has a 60 s limit; the others still run.
+    handling: Logged; a stuck query is ended by the database's statement and lock limits, as an error (R22); the others still run. A silent database ends the run at the first.
     person_sees: Nothing.
     code: null
     tests:
-      - tests/integration/test_jobs.py::test_a_failing_or_hanging_task_doesnt_stop_the_others
+      - tests/integration/test_jobs.py::test_a_failing_or_stuck_task_doesnt_stop_the_others
     seen_live: null
 
   - id: jobs.two_processes

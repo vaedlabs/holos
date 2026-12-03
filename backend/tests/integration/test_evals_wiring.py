@@ -10,6 +10,7 @@ from evalkit import load_scenarios, run, summarise
 
 from app.agents import base as agents_base
 from app.data.state_store import StateStore
+from app.orchestration import coordinator
 from app.orchestration.fake_mode import FakeSearchClient, fake_provider
 from evals.checks import CHECKS
 from evals.target import HolosTarget
@@ -156,6 +157,21 @@ async def test_a_router_call_cut_off_live_replays_as_its_deadline(store, async_e
     failed = [r.getMessage() for r in caplog.records if "model call failed" in r.getMessage()]
     assert len(failed) == 1 and "call=router" in failed[0]
     assert "cause=deadline_waiting" in failed[0]
+
+
+async def test_a_clock_that_decides_in_a_replay_is_named(store, async_engine, tmp_path,
+                                                        monkeypatch):
+    """In a replay the tape answers at once, so only a clock reading the machine's speed
+    could cut a call off: here the router's deadline is spent before its call (as on a
+    very slow machine). The trial fails naming it, not as calls left unmade (R22)."""
+    scenarios, rec = _scenarios(tmp_path)[:1], tmp_path / "rec"
+    await run(scenarios, _target(store, async_engine), mode="live", recordings=rec, trials=1)
+    monkeypatch.setattr(coordinator, "ROUTING_DEADLINE_S", 0)
+    s = summarise(await run(scenarios, _target(store, async_engine, live=False),
+                            mode="replay", recordings=rec))
+    assert s.stale == []
+    assert s.errors == ["knee-workout trial 1: RuntimeError: turn 1: a clock decided in "
+                        "replay: ['router first no_time_left']"]
 
 
 async def test_accounts_earlier_turns_and_the_time_said(store, async_engine, tmp_path):
