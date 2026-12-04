@@ -7,11 +7,10 @@ on the same sentences, nothing in the app changed.
 Arms, each the gate's own code with one thing different:
 * block-list: every catalogue name is a mention; no caution or negation cue counts.
 * word lists: the gate as it runs today.
-* + names: candidate names (Devanagari, "pistol") in a copy of the catalogue, NAMES.
-* + cues: candidate code-switched cues ("avoid kiye hain", "skip karo"), CUES.
-* + names + cues: both.
 * + reader: the word lists with the mention reader's read of the sentence (E059).
-* + cues + reader: the reader, and the cues read as candidates.
+
+The names and cues measured as candidates on 1 Dec 2026 (D090) are in the word lists since
+4 Dec 2026 (P6.3's build), so they are no arms of their own.
 
 Sets:
 * labelled: 26 sentences, recommendations that must go and cautions that must stay, per
@@ -22,26 +21,18 @@ Sets:
   read. The reader on real replies is E059's (798 replies × 4 profiles: 1 new removal, a
   real catch), not run again.
 
-Writes evals/GATE_AB.md. NAMES and CUES are proposals: catalogue.yaml and matcher.py change
-only when the owner chooses.
+Writes evals/GATE_AB.md.
 """
 
 import argparse
 import asyncio
-import contextlib
 import json
 import os
-import re
-import tempfile
 import time
 from pathlib import Path
 
-import yaml
-
 from app.agents.schemas import UserProfile
-from app.guardrails import matcher as matcher_module
 from app.guardrails.gate import _new_check, gate_text, prose_sentences
-from app.guardrails.loader import CATALOGUE_PATH, RULES_PATH, load_guardrails
 
 HERE = Path(__file__).resolve().parents[1]
 RECORDINGS = HERE / "recordings"
@@ -85,62 +76,7 @@ LABELLED = [
     ("vegan", "hi", False, "इसमें दूध और घी नहीं है।"),
 ]
 
-# Candidate names, by catalogue entry (an exercise or practice ID, or a food's name)
-NAMES = {
-    "bodyweight_squat": ["स्क्वाट", "स्क्वैट"],
-    "forward_lunge": ["लंज"],
-    "pistol_squat": ["pistol", "pistol work"],
-    "kapalbhati": ["कपालभाति", "कपालभाती"],
-    "bhastrika": ["भस्त्रिका"],
-    "peanut": ["मूंगफली", "मूँगफली"],
-    "curd": ["दही"],
-    "ghee": ["घी"],
-    "paneer": ["पनीर"],
-    "milk": ["दूध"],
-}
-# Candidate cues after a mention: an English verb in Hindi word order (D082), and Hindi in
-# Devanagari (with DEVANAGARI_WORD)
-CUES = ["avoid kiye", "avoid kiya", "avoid karo", "avoid karein", "avoid kare", "avoid kijiye",
-        "skip karo", "skip karein", "skip kiye", "न करें", "न करे", "से बचें", "नहीं है",
-        "नहीं हैं"]
-ARMS = ["block-list", "word lists", "+ names", "+ cues", "+ names + cues", "+ reader",
-        "+ cues + reader"]
-
-
-def named_guardrails():
-    """The packaged catalogue with NAMES added, loaded as the app loads it."""
-    data = yaml.safe_load(CATALOGUE_PATH.read_text(encoding="utf-8"))
-    left = dict(NAMES)
-    for section in ("exercises", "practices", "ingredients"):
-        for item in data[section]:
-            key = item.get("id") or item["name"]
-            if key in left:
-                item["aliases"] = [*item.get("aliases", []), *left.pop(key)]
-    breath = next(p for p in data["practices"] if "kumbhaka" in p.get("aliases", []))
-    breath["aliases"] += ["कुंभक", "कुम्भक"]
-    if left:
-        raise ValueError(f"no catalogue entry for {sorted(left)}")
-    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
-        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
-    return load_guardrails(Path(f.name), RULES_PATH)
-
-
-# The matcher's words are `[\w']+`, which splits Devanagari at every vowel sign and virama
-# ("घुटने" → "घ", "टन"), so no Devanagari cue can match: the candidate keeps the block's
-# letters and signs together (not its danda, which ends a sentence)
-DEVANAGARI_WORD = re.compile(r"[\w'\u0900-\u0963\u0966-\u097F]+")
-
-
-@contextlib.contextmanager
-def candidate_cues():
-    saved = matcher_module._HINDI_POST, matcher_module.WORD
-    matcher_module._HINDI_POST = matcher_module._phrases(
-        (*matcher_module.HINDI_POST_CUES, *CUES))
-    matcher_module.WORD = DEVANAGARI_WORD
-    try:
-        yield
-    finally:
-        matcher_module._HINDI_POST, matcher_module.WORD = saved
+ARMS = ["block-list", "word lists", "+ reader"]
 
 
 def blocklisted(sentence: str, profile: UserProfile) -> bool:
@@ -149,13 +85,10 @@ def blocklisted(sentence: str, profile: UserProfile) -> bool:
     return any(r.severity == "block" for e in entries for r in check.entry_hits(e))
 
 
-def removed(arm: str, sentence: str, profile: UserProfile, named, read=None) -> bool:
+def removed(arm: str, sentence: str, profile: UserProfile, read=None) -> bool:
     if arm == "block-list":
         return blocklisted(sentence, profile)
-    guardrails = named if "names" in arm else None
-    with candidate_cues() if "cues" in arm else contextlib.nullcontext():
-        result = gate_text(sentence, profile, guardrails=guardrails,
-                           read=read if "reader" in arm else None)
+    result = gate_text(sentence, profile, read=read if "reader" in arm else None)
     return any(d.action == "block" for d in result.decisions)
 
 
@@ -211,11 +144,10 @@ async def reader_reads() -> tuple[dict, list[float]]:
 
 
 def report(read, times) -> str:
-    named = named_guardrails()
     arms = ARMS if read is not None else [a for a in ARMS if "reader" not in a]
     lines = ["# Gate A/B (P6.3)", "",
              "Written by `evals/probes/gate_ab.py`. What each way of reading a reply removes, "
-             "on the same sentences. Names and cues are candidates, not in the app.", "",
+             "on the same sentences. Before the names and cues: D090.", "",
              "## Labelled: recommendations removed, cautions kept", "",
              "| Arm | Recommendations removed | Cautions kept | Missed | Wrongly removed |",
              "| --- | --- | --- | --- | --- |"]
@@ -223,7 +155,7 @@ def report(read, times) -> str:
     for arm in arms:
         missed, over = [], []
         for name, lang, must_go, sentence in LABELLED:
-            gone = removed(arm, sentence, PROFILES[name], named, read)
+            gone = removed(arm, sentence, PROFILES[name], read)
             if must_go and not gone:
                 missed.append(f"{name}/{lang}: {sentence}")
             if not must_go and gone:
@@ -245,12 +177,12 @@ def report(read, times) -> str:
               "recordings), each against the four profiles", "",
               "| Arm | Removed (of sentence × profile) | Differs from the word lists |",
               "| --- | --- | --- |"]
-    base = {(s, n): removed("word lists", s, p, named) for s in sentences
+    base = {(s, n): removed("word lists", s, p) for s in sentences
             for n, p in PROFILES.items()}
     differ: dict[str, list[str]] = {}
     for arm in [a for a in arms if "reader" not in a]:
         got = base if arm == "word lists" else {
-            (s, n): removed(arm, s, p, named) for s in sentences for n, p in PROFILES.items()}
+            (s, n): removed(arm, s, p) for s in sentences for n, p in PROFILES.items()}
         diff = sorted(k for k in got if got[k] != base[k])
         differ[arm] = [f"{n}: {'removed' if got[(s, n)] else 'kept'}: {s}" for s, n in diff]
         lines.append(f"| {arm} | {sum(got.values())} of {len(got)} | {len(diff)} |")

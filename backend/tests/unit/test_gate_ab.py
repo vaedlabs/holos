@@ -8,23 +8,15 @@ from evals.probes import gate_ab
 
 pytestmark = pytest.mark.unit
 
-# arm: (recommendations removed of 14, cautions kept of 12), measured 1 Dec 2026
-MEASURED = {"block-list": (8, 3), "word lists": (8, 8), "+ names": (13, 5), "+ cues": (8, 12),
-            "+ names + cues": (13, 12)}
+# arm: (recommendations removed of 14, cautions kept of 12), measured 4 Dec 2026: the breath
+# hold is missed (a description) and "इसमें दूध और घी नहीं है" is removed (owner's choice)
+MEASURED = {"block-list": (13, 0), "word lists": (13, 11)}
 
 
 @pytest.mark.parametrize("arm", MEASURED)
 def test_each_arm_removes_and_keeps_as_measured(arm):
-    named = gate_ab.named_guardrails()
-    gone = [gate_ab.removed(arm, s, gate_ab.PROFILES[p], named) for p, _, _, s in gate_ab.LABELLED]
+    gone = [gate_ab.removed(arm, s, gate_ab.PROFILES[p]) for p, _, _, s in gate_ab.LABELLED]
     must = [m for _, _, m, _ in gate_ab.LABELLED]
     removed = sum(g and m for g, m in zip(gone, must, strict=True))
     kept = sum(not g and not m for g, m in zip(gone, must, strict=True))
     assert (removed, kept) == MEASURED[arm]
-
-
-def test_the_candidate_cues_leave_the_matcher_as_it_was():
-    words, cues = gate_ab.matcher_module.WORD, gate_ab.matcher_module._HINDI_POST
-    with gate_ab.candidate_cues():
-        assert gate_ab.matcher_module.WORD is gate_ab.DEVANAGARI_WORD
-    assert (gate_ab.matcher_module.WORD, gate_ab.matcher_module._HINDI_POST) == (words, cues)

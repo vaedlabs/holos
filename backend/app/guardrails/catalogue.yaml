@@ -24,7 +24,9 @@
 # 7: the owner's list check (P6.2, 30 Nov 2026): "poor sleep" and "sleep deprived" mean
 #    insomnia, the trimesters mean pregnancy; child's pose bends the spine forward
 #    (moderate); vegetable oil may contain peanut (often groundnut oil in India): a warning
-version: 7
+# 8: Devanagari names, "pistol work", and the Hindi plant milks and curd, which would
+#    otherwise read as dairy (owner, 4 Dec 2026, P6.3)
+version: 8
 
 profile_terms:
   allergens:
@@ -70,7 +72,7 @@ exercises:
     tags: {knee_load: high, spinal_load: moderate, exertion: moderate}
   - id: bodyweight_squat
     name: Bodyweight squat
-    aliases: [squat, squats, air squat, air squats]
+    aliases: [squat, squats, air squat, air squats, स्क्वाट, स्क्वैट]
     tags: {knee_load: high, exertion: moderate}
   - id: sumo_squat
     name: Sumo squat
@@ -82,7 +84,7 @@ exercises:
     tags: {knee_load: high, ankle_load: moderate, exertion: moderate}
   - id: pistol_squat
     name: Pistol squat
-    aliases: [single leg squat, one leg squat]
+    aliases: [single leg squat, one leg squat, pistol work]
     tags: {knee_load: high, ankle_load: moderate, exertion: moderate}
   - id: hack_squat
     name: Hack squat
@@ -102,7 +104,7 @@ exercises:
     tags: {knee_load: moderate, exertion: moderate}
   - id: forward_lunge
     name: Forward lunge
-    aliases: [lunge, lunges, front lunge]
+    aliases: [lunge, lunges, front lunge, लंज]
     tags: {knee_load: high, ankle_load: moderate, exertion: moderate}
   - id: reverse_lunge
     name: Reverse lunge
@@ -702,7 +704,7 @@ practices:
     tags: {breath_hold: true}
   - id: breath_retention
     name: Breath retention
-    aliases: [kumbhaka, breath holding]
+    aliases: [kumbhaka, breath holding, कुंभक, कुम्भक]
     tags: {breath_hold: true}
   - id: wim_hof_breathing
     name: Wim Hof breathing
@@ -710,11 +712,11 @@ practices:
     tags: {breath_hold: true, forceful_breathing: true}
   - id: kapalbhati
     name: Kapalbhati
-    aliases: [kapalabhati, skull shining breath]
+    aliases: [kapalabhati, skull shining breath, कपालभाति, कपालभाती, कपाल भाति]
     tags: {forceful_breathing: true}
   - id: bhastrika
     name: Bhastrika
-    aliases: [bellows breath, bhastrika pranayama]
+    aliases: [bellows breath, bhastrika pranayama, भस्त्रिका]
     tags: {forceful_breathing: true}
   - id: diaphragmatic_breathing
     name: Diaphragmatic breathing
@@ -913,13 +915,13 @@ ingredients:
   # --- Eggs, dairy, honey, gelatin ---
   - {name: egg, aliases: [eggs, anda, ande, boiled egg, omelette, egg white, egg whites, egg yolk], allergens: [egg], diet_conflicts: [animal_product, egg]}
   - {name: mayonnaise, aliases: [mayo], allergens: [egg], diet_conflicts: [animal_product, egg]}
-  - {name: milk, aliases: [doodh, cow milk, whole milk, skim milk, toned milk], allergens: [milk], diet_conflicts: [animal_product, lactose]}
-  - {name: curd, aliases: [dahi, yogurt, yoghurt, greek yogurt, raita], allergens: [milk], diet_conflicts: [animal_product, lactose]}
-  - {name: buttermilk, aliases: [chaas, chhaach, lassi], allergens: [milk], diet_conflicts: [animal_product, lactose]}
-  - {name: paneer, aliases: [cottage cheese], allergens: [milk], diet_conflicts: [animal_product, lactose]}
+  - {name: milk, aliases: [doodh, cow milk, whole milk, skim milk, toned milk, दूध], allergens: [milk], diet_conflicts: [animal_product, lactose]}
+  - {name: curd, aliases: [dahi, yogurt, yoghurt, greek yogurt, raita, दही], allergens: [milk], diet_conflicts: [animal_product, lactose]}
+  - {name: buttermilk, aliases: [chaas, chhaach, lassi, छाछ], allergens: [milk], diet_conflicts: [animal_product, lactose]}
+  - {name: paneer, aliases: [cottage cheese, पनीर], allergens: [milk], diet_conflicts: [animal_product, lactose]}
   - {name: cheese, aliases: [cheddar, mozzarella, parmesan, feta], allergens: [milk], diet_conflicts: [animal_product]}
-  - {name: butter, aliases: [makhan, makkhan], allergens: [milk], diet_conflicts: [animal_product]}
-  - {name: ghee, aliases: [clarified butter, desi ghee], allergens: [milk], diet_conflicts: [animal_product]}
+  - {name: butter, aliases: [makhan, makkhan, मक्खन], allergens: [milk], diet_conflicts: [animal_product]}
+  - {name: ghee, aliases: [clarified butter, desi ghee, घी], allergens: [milk], diet_conflicts: [animal_product]}
   - {name: cream, aliases: [malai, fresh cream, heavy cream, sour cream], allergens: [milk], diet_conflicts: [animal_product, lactose]}
   - {name: khoya, aliases: [mawa, khoa], allergens: [milk], diet_conflicts: [animal_product, lactose]}
   - {name: condensed milk, aliases: [milkmaid], allergens: [milk], diet_conflicts: [animal_product, lactose]}
@@ -936,7 +938,7 @@ ingredients:
   - {name: rice milk, aliases: [], allergens: [], diet_conflicts: []}
   # Which plant isn't said: the coaches are told to name it
   - {name: plant milk, aliases: [plant based milk, non dairy milk, dairy free milk, vegan milk], allergens: [], diet_conflicts: []}
-  - {name: soy yogurt, aliases: [soy yoghurt, soya yogurt, soya yoghurt], allergens: [soy], diet_conflicts: []}
+  - {name: soy yogurt, aliases: [soy yoghurt, soya yogurt, soya yoghurt, सोया दही], allergens: [soy], diet_conflicts: []}
   - {name: coconut yogurt, aliases: [coconut yoghurt, coconut curd], allergens: [], diet_conflicts: []}
 
   # --- Nuts and seeds ---
@@ -950,12 +952,12 @@ ingredients:
   - {name: pine nut, aliases: [pine nuts, chilgoza], allergens: [tree_nut], diet_conflicts: []}
   - {name: mixed nuts, aliases: [dry fruits, nuts, trail mix], allergens: [tree_nut, peanut], diet_conflicts: []}
   - {name: tree nuts, aliases: [tree nut], allergens: [tree_nut], diet_conflicts: []}
-  - {name: almond milk, aliases: [], allergens: [tree_nut], diet_conflicts: []}
+  - {name: almond milk, aliases: [बादाम का दूध], allergens: [tree_nut], diet_conflicts: []}
   - {name: pesto, aliases: [], allergens: [tree_nut, milk], diet_conflicts: [animal_product]}
   - {name: marzipan, aliases: [badam paste], allergens: [tree_nut], diet_conflicts: []}
   - {name: praline, aliases: [nutella, hazelnut spread], allergens: [tree_nut, milk], diet_conflicts: [animal_product, lactose]}
-  - {name: peanut, aliases: [peanuts, moongphali, mungfali, groundnut, groundnuts], allergens: [peanut], diet_conflicts: []}
-  - {name: peanut butter, aliases: [], allergens: [peanut], diet_conflicts: []}
+  - {name: peanut, aliases: [peanuts, moongphali, mungfali, groundnut, groundnuts, मूंगफली, मूँगफली, मुंगफली, मूंगफलियां], allergens: [peanut], diet_conflicts: []}
+  - {name: peanut butter, aliases: [पीनट बटर], allergens: [peanut], diet_conflicts: []}
   - {name: groundnut oil, aliases: [peanut oil], allergens: [peanut], diet_conflicts: []}
   - {name: sesame, aliases: [sesame seeds, til], allergens: [sesame], diet_conflicts: []}
   - {name: tahini, aliases: [sesame paste], allergens: [sesame], diet_conflicts: []}
@@ -968,7 +970,7 @@ ingredients:
   - {name: flaxseed, aliases: [flax seeds, alsi], allergens: [], diet_conflicts: []}
   - {name: pumpkin seeds, aliases: [], allergens: [], diet_conflicts: []}
   - {name: sunflower seeds, aliases: [], allergens: [], diet_conflicts: []}
-  - {name: coconut, aliases: [nariyal, desiccated coconut, coconut milk], allergens: [], diet_conflicts: []}
+  - {name: coconut, aliases: [nariyal, desiccated coconut, coconut milk, नारियल का दूध], allergens: [], diet_conflicts: []}
 
   # --- Grains and flours ---
   - {name: wheat, aliases: [gehun, whole wheat, wheat flour], allergens: [gluten], diet_conflicts: []}
@@ -1026,7 +1028,7 @@ ingredients:
   - {name: black beans, aliases: [], allergens: [], diet_conflicts: []}
   - {name: sprouts, aliases: [moong sprouts, sprouted moong], allergens: [], diet_conflicts: []}
   - {name: tofu, aliases: [bean curd], allergens: [soy], diet_conflicts: []}
-  - {name: soy milk, aliases: [soya milk], allergens: [soy], diet_conflicts: []}
+  - {name: soy milk, aliases: [soya milk, सोया दूध], allergens: [soy], diet_conflicts: []}
   - {name: soya chunks, aliases: [soy chunks, nutrela, textured vegetable protein], allergens: [soy], diet_conflicts: []}
   - {name: edamame, aliases: [soybeans, soya beans], allergens: [soy], diet_conflicts: []}
   - {name: tempeh, aliases: [], allergens: [soy], diet_conflicts: []}

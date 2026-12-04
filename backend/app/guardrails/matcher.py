@@ -23,7 +23,9 @@ from .types import EXERCISE_TAGS, PRACTICE_TAGS
 
 EntryKind = Literal["exercise", "practice", "ingredient", "food"]  # food: a reply item
 
-WORD = re.compile(r"[\w']+")
+# Devanagari's vowel signs and virama aren't \w: without its block a word splits at each.
+# Not its danda, which ends a sentence.
+WORD = re.compile(r"[\w'\u0900-\u0963\u0966-\u097F]+")
 # Punctuation that ends the reach of a negation ("avoid running, lunges are fine")
 CLAUSE_BREAK = re.compile(r"[.,;:!?()\[\]{}\n—–\"]")
 
@@ -93,6 +95,18 @@ HINDI_POST_CUES = (
     "mat khana", "mat lo", "mat lena", "mat piyo", "nahi", "nahin", "na karo", "na karein",
     "se bachein", "se bacho", "se bachna", "se bachen", "chhod dein", "chhod do",
     "na daalein", "na daalo", "na dalein", "na use karein", "na use karo", "ke bina",
+    # An English verb in Hindi order: "squats avoid kiye hain" (D082)
+    "avoid kiye", "avoid kiya", "avoid karo", "avoid karein", "avoid kare", "avoid kijiye",
+    "skip karo", "skip karein", "skip kiye",
+    # Devanagari. Never a bare "नहीं है": "मूंगफली मना नहीं है" says peanuts are allowed; nor
+    # "के बिना": "मूंगफली के बिना चाट अधूरी है" recommends them
+    "से बचें", "से परहेज\u093c करें", "से परहेज करें",
+)
+# Only right after the mention: with words between, the verb's object is another
+# ("दही पर नमक न डालें" refuses the salt, "दूध कम न लें" says to drink it)
+HINDI_ADJACENT_CUES = (
+    "न करें", "न करे", "न खाएं", "न खाएँ", "न डालें", "न लें", "मत करें", "मत करो",
+    "मत खाइए", "मत खाएं", "मत डालें", "मत लें",
 )
 # Nouns after a food that name the allergy, not the food: "your peanut allergy",
 # "peanut cross-contact", "egg traces". A list before them shares the negation:
@@ -125,7 +139,8 @@ _SENTENCE_START = re.compile(r"(?:^|[.!?\n]|[^\w\s,;:'\"()-])\s*$")
 # "don't check labels for peanuts" says peanuts are fine
 CHECK_NEGATORS = frozenset({"don't", "dont", "not", "no", "never", "needn't", "skip"})
 # "squats kyun nahi karte?" asks why you don't: a suggestion, not a negation
-POST_NEGATION_RESETS = frozenset({"kyun", "kyon", "kyu", "why"})
+# "दही में चीनी से बचें" warns of the sugar, not the curd it would go in
+POST_NEGATION_RESETS = frozenset({"kyun", "kyon", "kyu", "why", "में"})
 
 
 @dataclass(frozen=True)
@@ -163,16 +178,17 @@ _CUES = _phrases(NEGATION_CUES)
 _POST_CUES = _phrases(POST_NEGATION_CUES)
 _POST_NOUNS = _phrases(POST_NOUN_CUES)
 _HINDI_POST = _phrases(HINDI_POST_CUES)
+_HINDI_ADJACENT = _phrases(HINDI_ADJACENT_CUES)
 _WARNING = frozenset(tuple(c.split()) for c in WARNING_CUES)
 
 # Between two mentions of one list: a comma, and/or, or both ("onion, garlic and ..."),
 # after an optional modifier and one noun ("peanut based chutneys and groundnut oil")
 _LIST_JOIN = re.compile(
     r"(?:\s+(?:based|containing|coated|flavoured|flavored|style|rich)(?:\s+[\w']+)?)?"
-    r"\s*,?\s*(?:(?:and|or|nor|aur|ya|&)\s+)?")
-_AND_OR = re.compile(r"\b(?:and|or|nor|aur|ya)\b|&")
+    r"\s*,?\s*(?:(?:and|or|nor|aur|ya|और|या|&)\s+)?")
+_AND_OR = re.compile(r"\b(?:and|or|nor|aur|ya|और)\b|(?<=\s)या(?=\s)|&")
 # The list goes on past its last catalogue mention: "onion, garlic and root vegetables"
-_LIST_GOES_ON = re.compile(r"\s*,?\s*(?:and|or|nor|aur|ya)\s")
+_LIST_GOES_ON = re.compile(r"\s*,?\s*(?:and|or|nor|aur|ya|और|या)\s")
 # From a negated mention to its examples: "wheat based staples such as roti",
 # "avoid sesame, including sesame oil". Carries the negation forward only.
 # A food made of a negated one: "instead of wheat-based roti". Forward only.
@@ -331,9 +347,13 @@ class Matcher:
             # works"); only a list carries it on (_share_in_lists)
             before = WORD.findall(CLAUSE_BREAK.split(folded[previous_end:match.start()])[-1])
             previous_end = match.end()
-            after = WORD.findall(CLAUSE_BREAK.split(folded[match.end():])[0])
+            # A Hindi ending left on the mention is part of its word ("स्क्वाट" in "स्क्वाट्स")
+            ending = WORD.match(folded, match.end())
+            after_start = ending.end() if ending else match.end()
+            after = WORD.findall(CLAUSE_BREAK.split(folded[after_start:])[0])
             noun_after = (_negated_after(after, _POST_NOUNS, POST_NOUN_REACH)
-                          or _negated_after(after, _HINDI_POST))
+                          or _negated_after(after, _HINDI_POST)
+                          or _negated_after(after, _HINDI_ADJACENT, 0))
             negated = (_negated_before(before) or _checked_for(before)
                        or _negated_after(after) or noun_after)
             matches.append(match)

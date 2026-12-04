@@ -789,9 +789,10 @@ def _read(sentence: str, *items: str) -> dict[str, tuple[str, ...]]:
 
 
 def test_a_recommendation_the_word_lists_cant_see_is_removed():
-    text = "आज रात 12 स्क्वाट करें। Keep it gentle."
+    unsafe = "आज रात 12 उठक-बैठक करें।"  # squats, by a name the lists don't hold
+    text = f"{unsafe} Keep it gentle."
     assert gate_text(text, KNEE).content == text  # the word lists alone
-    result = gate_text(text, KNEE, read=_read("आज रात 12 स्क्वाट करें।", "bodyweight_squat"))
+    result = gate_text(text, KNEE, read=_read(unsafe, "bodyweight_squat"))
     assert result.content == "Keep it gentle."
     assert "EX-KNEE-01" in rule_ids(result)
 
