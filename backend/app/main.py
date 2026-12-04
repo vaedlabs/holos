@@ -5,6 +5,7 @@ Run with uvicorn (docs/project/commands.md). Settings are read and checked befor
 """
 
 import asyncio
+import gc
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,12 +14,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.config.settings import get_settings
-from app.dependencies import get_state_store
+from app.dependencies import get_state_store, get_stream_store
+from app.guardrails.crisis import crisis_check
+from app.guardrails.loader import get_guardrails
+from app.guardrails.matcher import get_matcher
 from app.middleware.error_handler import register_error_handlers
 from app.middleware.flood import FloodLimit
 from app.middleware.headers import SecurityHeaders
 from app.observability.logs import setup_logging
 from app.observability.request_id import RequestId
+from app.orchestration.services import get_services
 from app.routers import account, auth, chat, health, session
 from app.routers.crud import conversation, logs, medical, preferences
 from app.routers.errors import ApiError, api_error_handler
@@ -46,6 +51,20 @@ async def shutdown(app: FastAPI) -> None:
     await asyncio.to_thread(watch.stop)  # it may be mid-ask
 
 
+def freeze_startup() -> int:
+    """Load what the process keeps for its whole life, then leave it out of the garbage
+    collector's full collections. A full collection stops every request on the loop for as
+    long as it scans, and it scanned these objects, most of the heap, every time: 47-125 ms
+    under load (P6.4, D096); frozen, under 5 ms. Returns how many objects were frozen."""
+    for load in (get_settings, get_guardrails, get_matcher, get_services, get_state_store,
+                 get_stream_store):
+        load()
+    crisis_check("")  # its phrases, compiled on the first message
+    gc.collect()  # what is garbage now is freed, never frozen
+    gc.freeze()
+    return gc.get_freeze_count()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.data.engine import get_async_engine
@@ -57,6 +76,7 @@ async def lifespan(app: FastAPI):
     logger.info("web search is %s", "on" if settings.web_search_on else "off (no TAVILY_API_KEY)")
     # The 2-minute clean-up (Plan C.19): every process runs it, one at a time does the work
     app.state.jobs = scheduler.start(scheduler.Jobs(get_async_engine(), get_image_store()))
+    logger.info("startup: %d objects left out of garbage collection", freeze_startup())
     yield
     await shutdown(app)
 

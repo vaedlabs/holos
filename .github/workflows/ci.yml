@@ -97,6 +97,54 @@ jobs:
       - name: Tests, with coverage
         run: pytest -m "not paid and not load" --cov --cov-report=term
 
+  # One user can't slow down another (P6.4): a job of its own beside the backend's, so it
+  # waits for nothing, shares no machine with the other tests, and adds no time to the run
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: holos
+          POSTGRES_PASSWORD: holos
+          POSTGRES_DB: holos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U holos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # As the backend job's: placeholders, no paid call
+    env:
+      DATABASE_URL: postgresql+psycopg://holos:holos@localhost:5432/postgres
+      TEST_DATABASE_URL: postgresql+psycopg://holos:holos@localhost:5432/holos_test
+      OPENAI_API_KEY: sk-ci-placeholder
+      TAVILY_API_KEY: ci-placeholder
+      SESSION_SECRET: ci-session-secret-placeholder-at-least-32-bytes
+      IP_SALT_SECRET: ci-ip-salt-secret-placeholder-at-least-32-bytes
+      APP_ORIGIN: http://localhost:3000
+      API_ORIGIN: http://localhost:8000
+      TRUSTED_PROXY: none
+      TURNSTILE_SECRET_KEY: 1x0000000000000000000000000000000AA
+      TURNSTILE_INTERACTIVE_SECRET_KEY: 1x0000000000000000000000000000000AA
+      ENVIRONMENT: test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # -s: the run's figures (p95s, connections, the loop's holds and the machine's pauses) in the log
+      - name: Load test
+        run: pytest -m load -s
+
   frontend:
     runs-on: ubuntu-latest
     # A hang ends the job here, not after GitHub's 6 hours (R11)

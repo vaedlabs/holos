@@ -41,3 +41,17 @@ async def test_shutdown_stops_the_jobs_drains_the_chats_then_settles_the_traces(
 def test_the_app_uses_a_lifespan_not_on_event_hooks():
     assert main.app.router.lifespan_context is not None
     assert not main.app.router.on_startup and not main.app.router.on_shutdown
+
+
+def test_startup_leaves_what_it_keeps_out_of_garbage_collection():
+    """What the process keeps for life is frozen, the matcher among it (P6.4, D096)."""
+    import gc
+
+    from app.guardrails.matcher import get_matcher
+
+    try:
+        frozen = main.freeze_startup()
+        assert frozen == gc.get_freeze_count() > 0
+        assert get_matcher.cache_info().currsize == 1  # built before the freeze
+    finally:
+        gc.unfreeze()
