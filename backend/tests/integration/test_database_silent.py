@@ -386,7 +386,8 @@ async def test_a_crisis_turn_ends_with_done(proxy, through, async_engine, caplog
     proxy.frozen = False
 
 
-async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, monkeypatch):
+async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, async_engine,
+                                                       monkeypatch):
     ran = []
 
     async def freezes(self):
@@ -405,6 +406,12 @@ async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, monkeypat
     assert ran == ["streams"]
     proxy.frozen = False
     monkeypatch.undo()
+    # The lock goes with the dropped connection's transaction, when the server notices it
+    # gone (its own time, not at once: D095); a run before then skips, as it should
+    while await sql(async_engine, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                    "AND database = (SELECT oid FROM pg_database "
+                    "WHERE datname = current_database())") != [(0,)]:
+        await asyncio.sleep(0.01)
     assert await Jobs(through, Images()).run_once() is not None  # the lock was let go
 
 
