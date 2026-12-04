@@ -18,7 +18,7 @@ def test_a_teardown_that_never_ends_is_stopped_and_named(which):
     started = time.monotonic()
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "timeout=2",
-         f"tests/unit/guard_hangs.py::{which}"],
+         "-n", "0", f"tests/unit/guard_hangs.py::{which}"],
         cwd=BACKEND, capture_output=True, text=True, timeout=60)
     out = run.stdout + run.stderr
     assert run.returncode == 1 and time.monotonic() - started < 30
@@ -26,3 +26,16 @@ def test_a_teardown_that_never_ends_is_stopped_and_named(which):
     assert "waiting at:" in out and "async_finalizer" in out
     if which == "test_that_fails":  # pytest's own summary is never reached
         assert "failed earlier in this run" in out and "fails, then its teardown waits" in out
+
+
+def test_on_workers_a_hang_ends_the_run_once():
+    """The push suite runs on workers (R19): the stopped worker isn't replaced, so the hung
+    test is named once and the run ends, as in one process."""
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "timeout=2",
+         "-n", "2", "tests/unit/guard_hangs.py::test_that_fails"],
+        cwd=BACKEND, capture_output=True, text=True, timeout=60)
+    out = run.stdout + run.stderr
+    assert run.returncode == 1
+    assert out.count("test_that_fails still running after 2.0 s") == 1, out
+    assert "waiting at:" in out and "crashed while running" in out, out

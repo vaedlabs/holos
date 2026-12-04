@@ -7,6 +7,8 @@ pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 # A test that hangs fails with its name instead of holding the run (R11; 2.5.0 was withdrawn)
 pytest-timeout==2.4.0
+# The push suite on 4 workers, a database each (R19)
+pytest-xdist==3.8.0
 
 # Token counting for the contract size rule (Plan C.3); only tests use it
 tiktoken==0.12.0

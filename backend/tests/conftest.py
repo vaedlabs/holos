@@ -1,8 +1,9 @@
 """Shared by every test: when a turn is said (Part E #51), Settings read afresh (R10), and
-what a hung test reports (R22)."""
+what a hung test reports (R22), and no workers without the test database (R19)."""
 
 import asyncio
 import gc
+import os
 import sys
 import threading
 import traceback
@@ -10,11 +11,21 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_timeout
+from dotenv import load_dotenv
 
 from app.agents.tools import write
 from app.config.settings import get_settings
 from app.orchestration import coordinator
 from app.orchestration.worker import waiting_at
+
+
+@pytest.hookimpl(tryfirst=True)  # before xdist's own, which starts the workers
+def pytest_cmdline_main(config):
+    """Without the test database the run stays in one process, where the integration guard
+    stops it with its fix (R3); spread over workers, each crashed on it instead (R19)."""
+    load_dotenv()
+    if getattr(config.option, "numprocesses", None) and not os.getenv("TEST_DATABASE_URL"):
+        config.option.numprocesses = 0
 
 
 def lunchtime_said() -> datetime:

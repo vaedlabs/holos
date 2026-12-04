@@ -173,8 +173,10 @@ def test_a_route_left_on_the_default_connection_reaches_the_test_database():
 
     from app.data.engine import get_sync_engine
 
+    from .conftest import TEST_URL
+
     used = get_sync_engine().url.database
-    assert used == make_url(os.environ["TEST_DATABASE_URL"]).database
+    assert used == make_url(TEST_URL).database
     assert used != make_url(os.environ["DATABASE_URL"]).database
 
 
