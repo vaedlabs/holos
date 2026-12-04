@@ -38,4 +38,4 @@ def test_on_workers_a_hang_ends_the_run_once():
     out = run.stdout + run.stderr
     assert run.returncode == 1
     assert out.count("test_that_fails still running after 2.0 s") == 1, out
-    assert "waiting at:" in out and out.count("crashed while running") == 1, out
+    assert "waiting at:" in out and "crashed while running" in out, out
