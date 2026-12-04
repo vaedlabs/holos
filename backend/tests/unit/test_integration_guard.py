@@ -21,7 +21,9 @@ OPT_OUT = "not integration and not paid and not load"
 @pytest.fixture
 def suite(pytester, monkeypatch):
     shutil.copy(BACKEND / "pytest.ini", pytester.path / "pytest.ini")
-    (pytester.path / "tests" / "integration").mkdir(parents=True)
+    (pytester.path / "tests").mkdir()
+    shutil.copy(BACKEND / "tests" / "conftest.py", pytester.path / "tests" / "conftest.py")
+    (pytester.path / "tests" / "integration").mkdir()
     shutil.copy(BACKEND / "tests" / "integration" / "conftest.py",
                 pytester.path / "tests" / "integration" / "conftest.py")
     (pytester.path / "tests" / "integration" / "test_db.py").write_text("def test_db(): pass\n")
@@ -42,6 +44,14 @@ def test_without_the_database_the_run_stops_and_says_how_to_fix_it(suite):
     result.stderr.fnmatch_lines(["ERROR: 1 integration tests need TEST_DATABASE_URL*",
                                  "*backend/.env*.github/workflows/ci.yml*",
                                  f'*pytest -m "{OPT_OUT}"'])
+
+
+def test_a_real_run_stops_the_same_way_not_on_every_worker(suite):
+    """pytest.ini spreads a run over workers; without the database it stays in one (R19)."""
+    result = suite.runpytest_subprocess("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["ERROR: 1 integration tests need TEST_DATABASE_URL*"])
+    assert "INTERNALERROR" not in result.stdout.str() + result.stderr.str()
 
 
 def test_on_github_the_fix_is_on_the_runs_summary_page(suite, monkeypatch):

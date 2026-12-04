@@ -93,9 +93,10 @@ jobs:
         run: python -m app.contracts.generate --check
       - name: Migrations build an empty database
         run: alembic upgrade head
-      # Coverage of app/ (backend/.coveragerc): under fail_under the run fails (R11)
+      # Coverage of app/ (backend/.coveragerc): under fail_under the run fails (R11). A worker
+      # per core the runner gives (each makes its own database), not pytest.ini's 4 (R19)
       - name: Tests, with coverage
-        run: pytest -m "not paid and not load" --cov --cov-report=term
+        run: pytest -m "not paid and not load" -n auto --cov --cov-report=term
 
   # One user can't slow down another (P6.4): a job of its own beside the backend's, so it
   # waits for nothing, shares no machine with the other tests, and adds no time to the run
@@ -141,9 +142,10 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
-      # -s: the run's figures (p95s, connections, the loop's holds and the machine's pauses) in the log
+      # -s: the run's figures (p95s, connections, the loop's holds and the machine's pauses) in
+      # the log; -n 0: in one process, as it measures timing (R19)
       - name: Load test
-        run: pytest -m load -s
+        run: pytest -m load -s -n 0
 
   frontend:
     runs-on: ubuntu-latest

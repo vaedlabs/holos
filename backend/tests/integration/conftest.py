@@ -19,7 +19,12 @@ from app.orchestration import worker
 load_dotenv()
 
 BACKEND = Path(__file__).resolve().parents[2]
-TEST_URL = os.getenv("TEST_DATABASE_URL")
+BASE_URL = os.getenv("TEST_DATABASE_URL")
+# Each xdist worker (gw0, gw1…) its own database, so one worker's TRUNCATE, advisory locks
+# and connections never meet another's (R19); without xdist, the database itself
+WORKER = os.getenv("PYTEST_XDIST_WORKER")
+TEST_URL = (make_url(BASE_URL).set(database=f"{make_url(BASE_URL).database}_{WORKER}")
+            .render_as_string(False) if BASE_URL and WORKER else BASE_URL)
 
 
 HERE = Path(__file__).parent
@@ -96,9 +101,24 @@ def no_dev_database():
         cached.cache_clear()
 
 
+def _create_worker_database() -> None:
+    """The worker's database, from the test database's server, if it isn't there yet."""
+    name = make_url(TEST_URL).database
+    base = create_engine(psycopg_url(BASE_URL), isolation_level="AUTOCOMMIT")
+    try:
+        with base.connect() as conn:
+            if not conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"),
+                                {"n": name}).scalar():
+                conn.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        base.dispose()
+
+
 @pytest.fixture(scope="session")
 def engine():
     _guard(TEST_URL)
+    if WORKER:
+        _create_worker_database()
     eng = create_engine(psycopg_url(TEST_URL))
     yield eng
     eng.dispose()
