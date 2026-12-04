@@ -43,8 +43,14 @@ changes with `git -C docs …`, never into the app repo. Code comments cite the 
 cd backend && conda run -n holos ruff check .
 cd backend && conda run -n holos python -m app.contracts.generate --check
 cd backend && conda run -n holos pytest -m "not paid and not load"
-cd frontend && npm run lint && npm test && npm run build
+cd frontend && npm audit --omit=dev --audit-level=high && npm run lint && npm run check:theme
+cd frontend && npm run typecheck
+cd frontend && npm run contracts:types && test -z "$(git status --porcelain types/)"
+cd frontend && npm test && npm run build
 ```
+
+The same steps as `.github/workflows/ci.yml`; the types check fails on any change the generator
+leaves in `frontend/types/`.
 
 New migrations must also build an empty database (`alembic upgrade head`).
 

@@ -43,6 +43,7 @@ export interface ChatPayload {
     | null
   guest_profile?: UserProfile | null
   message: string
+  retry_of?: string | null
   timezone?: string | null
 }
 export interface HistoryTurn {
