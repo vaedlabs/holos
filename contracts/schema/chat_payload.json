@@ -255,6 +255,19 @@
       "title": "Message",
       "type": "string"
     },
+    "retry_of": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry Of"
+    },
     "timezone": {
       "anyOf": [
         {

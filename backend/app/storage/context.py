@@ -2,6 +2,7 @@
 
     turn = await load_context(principal, payload, sessions)   # profile, history, unchecked
     await save_turn(principal, sessions, payload, assistant_turn)   # accounts only
+    await turn_saved(sessions, user_id, client_request_id)   # a retry's first request (R23)
     await save_crisis_turn(sessions, user_id, request_id, message, trace_id, shown)  # E085
     await save_display(sessions, user_id, trace_id, composer.shown)  # before `done`
     resolved = await load_profile(sessions, user_id)         # an account's, alone
@@ -17,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -76,6 +77,21 @@ def _turn(row) -> HistoryTurn:
                        ts=row.created_at)
 
 
+TURN_KEY = "uq_conversation_user_request"
+
+
+class TurnSaved(Exception):
+    """A turn is saved under this request's key already: a retry of a turn whose commit
+    was lost and then landed (R23)."""
+
+
+async def turn_saved(sessions: Sessions, user_id: int, client_request_id: uuid.UUID) -> bool:
+    async with sessions() as session:
+        return bool(await session.scalar(select(exists().where(
+            ConversationMessage.user_id == user_id,
+            ConversationMessage.client_request_id == client_request_id))))
+
+
 async def save_turn[T](principal: Principal, sessions: Sessions,
                        client_request_id: uuid.UUID, message: str, turn: HistoryTurn,
                        also: Callable[[AsyncSession], Awaitable[T]] | None = None,
@@ -87,16 +103,22 @@ async def save_turn[T](principal: Principal, sessions: Sessions,
     twice (C.5). What the person saw follows with `save_display`. `said`: when the person
     sent it, the turn's one time, as a guest's signed turn and the turn's entries carry
     (Part E #51); the coach reads it on the turn ("[10:00 am · already answered]"). Else
-    the database's now, seconds later."""
-    async with sessions() as session, session.begin():
-        if image_key is not None and not await keep_photo(session, image_key):
-            image_key = None  # deleted by the job: never a link to a photo that isn't there
-        messages = MessageRepository(session, principal.user_id)
-        await messages.add("user", message, image_path=image_key,
-                           client_request_id=client_request_id, created_at=said)
-        await messages.add("assistant", turn.content, agents=turn.agents, trace_id=trace_id,
-                           created_at=said)
-        return await also(session) if also is not None else None
+    the database's now, seconds later. TurnSaved: the key is taken, and nothing of this
+    turn is kept, its writes and photo included."""
+    try:
+        async with sessions() as session, session.begin():
+            if image_key is not None and not await keep_photo(session, image_key):
+                image_key = None  # deleted by the job: never a link to a photo that isn't there
+            messages = MessageRepository(session, principal.user_id)
+            await messages.add("user", message, image_path=image_key,
+                               client_request_id=client_request_id, created_at=said)
+            await messages.add("assistant", turn.content, agents=turn.agents,
+                               trace_id=trace_id, created_at=said)
+            return await also(session) if also is not None else None
+    except IntegrityError as refused:
+        if getattr(getattr(refused.orig, "diag", None), "constraint_name", None) == TURN_KEY:
+            raise TurnSaved from refused
+        raise
 
 
 async def save_crisis_turn(sessions: Sessions, user_id: int, client_request_id: uuid.UUID,

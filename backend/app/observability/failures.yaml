@@ -459,6 +459,21 @@ failures:
       - tests/integration/test_stream_store.py::test_a_worker_and_an_interrupt_racing_leave_one_end
     seen_live: null
 
+  - id: stream.saved_after_all
+    layer: data
+    what: A turn's commit is lost but applied, so the person saw an error and taps Retry.
+    cause: none
+    handling: >-
+      Retry names the first request (R23). Saved already: no model is asked; the retry is
+      refused with `saved`. The first commit landing while the retry runs: the retry's save
+      waits on the first's key, then is undone, writes and photo included.
+    person_sees: The turn from their history, once.
+    code: saved
+    tests:
+      - tests/integration/test_database_silent.py::test_retry_after_a_lost_commit_shows_the_saved_turn
+      - tests/integration/test_database_silent.py::test_a_commit_that_lands_during_the_retry_keeps_one_turn
+    seen_live: null
+
   - id: stream.restart
     layer: process
     what: A planned restart.

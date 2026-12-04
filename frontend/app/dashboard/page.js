@@ -35,7 +35,7 @@ import { COACHES, heldKinds, replaceWaiting, settleCard, stepStatus } from '@/li
 
 /**
  * @typedef {import('@/types/app').Entry} Entry
- * @typedef {{ message: string, image?: Blob | null, agents?: string[] }} Asked
+ * @typedef {{ message: string, image?: Blob | null, agents?: string[], retryOf?: string }} Asked
  * @typedef {{ key: string, requestId: string | null }} Again
  * @typedef {{ message: string, input?: Asked, again?: Again | null }} Failed
  */
@@ -164,7 +164,7 @@ function Chat({ guest }) {
   // `again`: Retry after an interrupted answer, into the same place; with its request ID,
   // the server's answer if it has one, so nothing is answered or logged twice (#67)
   const send = useCallback(/** @param {Asked} asked @param {Again | null} [again] */
-    async function run({ message, image, agents }, again = null) {
+    async function run({ message, image, agents, retryOf }, again = null) {
     setSending(true)
     setFailed(null)
     following.current = true
@@ -185,7 +185,9 @@ function Chat({ guest }) {
         { key, role: 'assistant', events: [...local], live: true, asked: { message, image } }])
     }
     const events = []
-    const input = { message, timezone: zone(), ...(agents?.length ? { agents } : {}) }
+    // Retry names the first request: a turn saved after all isn't saved twice (R23)
+    const input = { message, timezone: zone(), ...(agents?.length ? { agents } : {}),
+                    ...(retryOf ? { retry_of: retryOf } : {}) }
     const result = await sendChat(store ? store.chatInput(message, input) : input, {
       image,
       clientRequestId: requestId,
@@ -219,7 +221,11 @@ function Chat({ guest }) {
       return
     }
     if (again?.requestId && NOT_ATTACHED.has(result.code)) { // no answer to attach to
-      await run({ message, image, agents }, { key, requestId: null })
+      await run({ message, image, agents, retryOf }, { key, requestId: null })
+      return
+    }
+    if (result.code === 'saved') { // the first request's turn was saved after all: the history has it
+      setReads((prev) => prev + 1)
       return
     }
     if (result.outcome === 'refused' && !again && !local.length) { // nothing came: the question goes back in the box
@@ -229,7 +235,7 @@ function Chat({ guest }) {
       // counting under it; Retry makes it live again
       setEntries((prev) => prev.map((e) => (e.key === key ? { ...e, live: false } : e)))
     }
-    setFailed({ message: result.message, input: { message, image, agents },
+    setFailed({ message: result.message, input: { message, image, agents, retryOf: retryOf ?? requestId },
                 again: result.code === 'interrupted'
                   ? { key, requestId: retryId(result, again) } : null })
   }, [guest, store, outbox])

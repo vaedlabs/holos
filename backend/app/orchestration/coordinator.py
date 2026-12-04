@@ -76,7 +76,7 @@ from app.orchestration.staging import (
 )
 from app.providers import CallPlan, ImageInput, MalformedOutput, ProviderError, Turn
 from app.providers.base import trim
-from app.storage.context import Sessions, load_context, save_display, save_turn
+from app.storage.context import Sessions, TurnSaved, load_context, save_display, save_turn
 from app.storage.deletion import hold_photo
 from app.storage.guest_history import signed
 from app.storage.images import ImageStore, image_key
@@ -192,10 +192,14 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
 
             # A photo turned down isn't kept: Holos keeps only meal photos (Part E #71)
             key = None if _not_food(results.get("nutrition")) else await _keep_image(job)
-            saved = await save_turn(job.principal, job.sessions,
-                                    job.payload.client_request_id, job.payload.message,
-                                    turn, also, image_key=key,
-                                    trace_id=job.admitted.trace_id, said=job.said)
+            try:  # a retry's turn under its first request's key (R23)
+                saved = await save_turn(job.principal, job.sessions,
+                                        job.payload.retry_of or job.payload.client_request_id,
+                                        job.payload.message, turn, also, image_key=key,
+                                        trace_id=job.admitted.trace_id, said=job.said)
+            except TurnSaved:
+                await c.error("saved")
+                return
         await _writes(job, services, saved, hash_, profile, meters)
         if job.principal.user_id is not None:
             await _save_display(job)

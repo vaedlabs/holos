@@ -74,6 +74,8 @@ ERRORS = {
     "unavailable": "The coach is unavailable right now. Please try again.",
     "malformed": "The coach's answer didn't come through. Please try again.",
     "interrupted": "Your answer was interrupted. Tap to try again.",
+    # A retry whose first request was saved after all (R23): the app shows that turn
+    "saved": "Your message was saved after all.",
     # The provider refused our account (key or credit): not the person's doing (Part E #55)
     "service_unavailable": "Holos can't reach its AI service right now. Please try again later.",
     # The router never answered, twice: no coach was asked; the app keeps the message

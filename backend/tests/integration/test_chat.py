@@ -645,6 +645,30 @@ async def test_a_repeated_request_id_attaches_to_the_request(store, async_engine
     assert len(models.fakes["physical"].calls) == 1
 
 
+async def test_a_retry_of_a_turn_not_saved_runs_and_is_saved_under_the_first_id(
+        store, async_engine):
+    """R23: nothing saved under the first request, so the retry answers as any request;
+    its turn takes the first request's key, so a late commit of the first can't add one."""
+    models = Models(router=[_route("physical")], physical=[_physical("plank")])
+    me = await account(store, async_engine)
+    first = uuid.uuid4()
+    events = _events(await _post(_app(store, async_engine, models), me,
+                                 _payload(retry_of=str(first))))
+    assert events[-1][0] == "done"
+    [(saved,)] = await sql(async_engine, "SELECT client_request_id FROM conversation_messages "
+                           "WHERE role = 'user'")
+    assert saved == first
+
+
+async def test_a_guests_retry_runs_as_any_request(store, async_engine):
+    """Nothing of a guest's is kept on the server: `retry_of` changes nothing."""
+    models = Models(router=[_route("physical")], physical=[_physical("plank")])
+    me = await guest(store)
+    events = _events(await _post(_app(store, async_engine, models), me,
+                                 _payload(retry_of=str(uuid.uuid4()))))
+    assert events[-1][0] == "done"
+
+
 async def test_a_dropped_connection_does_not_stop_the_request(store, async_engine):
     models = Models(router=[_route("physical")], physical=[Slow(0.3, _physical("plank"))])
     app = _app(store, async_engine, models)

@@ -541,6 +541,65 @@ async def test_a_lost_commit_of_a_turn_keeps_its_photo(proxy, through, async_eng
     assert await images.get(key) is not None
 
 
+# --- Retry after a turn whose commit was lost (R23): saved once ---
+
+COUNT_TURNS = "SELECT count(*) FROM conversation_messages"
+
+
+async def _lost_turn(proxy, through, async_engine, me, tmp_path, rid) -> None:
+    """A turn's COMMIT held at the proxy: the person is told it failed."""
+    models, photo = _photo_turn()
+    _freeze_at_commit(through, proxy, "INSERT INTO conversation_messages")
+    events = _events(await _post(_app(StateStore(through), through, models,
+                                      LocalImageStore(tmp_path)), me,
+                                 _payload("is this ok?", rid=rid), image=photo))
+    assert events[-1][0] == "error" and events[-1][1]["code"] == "unavailable"
+
+
+async def test_retry_after_a_lost_commit_shows_the_saved_turn(proxy, through, async_engine,
+                                                              tmp_path):
+    """D093's frozen commit, then Retry: the saved turn, with no model asked again."""
+    me = await account(StateStore(async_engine), async_engine)
+    first = uuid.uuid4()
+    await _lost_turn(proxy, through, async_engine, me, tmp_path, first)
+    proxy.frozen = False
+    await _applied(async_engine, COUNT_TURNS, 2)
+    models, photo = _photo_turn()
+    retried = await _post(_app(StateStore(async_engine), async_engine, models,
+                               LocalImageStore(tmp_path)), me,
+                          _payload("is this ok?", retry_of=str(first)), image=photo)
+    assert retried.status_code == 409 and retried.json()["code"] == "saved"
+    assert not any(f.calls for f in models.fakes.values())
+    assert await sql(async_engine, COUNT_TURNS) == [(2,)]
+
+
+async def test_a_commit_that_lands_during_the_retry_keeps_one_turn(proxy, through,
+                                                                   async_engine, tmp_path):
+    """The lost COMMIT arrives while the retry's own save waits on it: the retry's turn and
+    its entries are undone, and it says the turn was saved."""
+    me = await account(StateStore(async_engine), async_engine)
+    first = uuid.uuid4()
+    await _lost_turn(proxy, through, async_engine, me, tmp_path, first)  # still held
+    # Its lease can't be given back over the frozen link: it ends by itself (D093, accepted)
+    await sql(async_engine, "DELETE FROM inflight_leases")
+    models, photo = _photo_turn()
+    retry = asyncio.create_task(_post(_app(StateStore(async_engine), async_engine, models,
+                                           LocalImageStore(tmp_path)), me,
+                                      _payload("is this ok?", retry_of=str(first)),
+                                      image=photo))
+    while await sql(async_engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = "
+                    "current_database() AND wait_event_type = 'Lock'") != [(1,)]:
+        assert not retry.done(), _events(retry.result())
+        await asyncio.sleep(0.01)  # the retry's save waits on the held turn's key
+    proxy.frozen = False
+    events = _events(await retry)
+    assert events[-1][0] == "error" and events[-1][1]["code"] == "saved"
+    assert await sql(async_engine, COUNT_TURNS) == [(2,)]
+    [(saved,)] = await sql(async_engine, "SELECT client_request_id FROM conversation_messages "
+                           "WHERE role = 'user'")
+    assert saved == first
+
+
 def test_the_limits_agree():
     """Postgres's own code comes first; the watcher's is for when it can't."""
     assert INTERACTIVE.limit_s() > engines.STATEMENT_TIMEOUT_S > engines.LOCK_TIMEOUT_S

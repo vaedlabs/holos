@@ -52,7 +52,7 @@ from app.observability.request_id import TRACE_ID
 from app.observability.tracer import Trace
 from app.orchestration import worker
 from app.orchestration.admission import admit
-from app.orchestration.composer import Composer, confirmation, trace_view
+from app.orchestration.composer import ERRORS, Composer, confirmation, trace_view
 from app.orchestration.coordinator import ChatJob
 from app.orchestration.principal import Principal, check_csrf, resolve_principal
 from app.orchestration.services import Services, get_services
@@ -68,7 +68,7 @@ from app.orchestration.stream import LiveSink, SavedSink, follow, sse_response
 from app.providers import ImageInput
 from app.routers.errors import ApiError
 from app.routers.intake import clean_image, read_chat_request
-from app.storage.context import Sessions, load_profile, save_crisis_turn
+from app.storage.context import Sessions, load_profile, save_crisis_turn, turn_saved
 from app.storage.images import ImageStore
 from app.storage.logs import delete_log, insert_log
 
@@ -101,6 +101,10 @@ async def chat_stream(
         raise ApiError(401, "no_session", "Your session has ended. Please sign in again.")
     check_csrf(request, principal, settings)
     payload = _payload(intake.payload, principal)  # 5
+    # Retry after a failure whose turn was saved after all (R23): that turn, nothing run
+    if (payload.retry_of is not None and principal.user_id is not None
+            and await turn_saved(sessions, principal.user_id, payload.retry_of)):
+        raise ApiError(409, "saved", ERRORS["saved"])
     try:  # 6
         admitted = await admit(principal, payload.client_request_id, store,
                                settings.tavily_billing_day, breaker=services.breaker)

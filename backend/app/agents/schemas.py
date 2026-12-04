@@ -482,6 +482,9 @@ class ChatPayload(_Model):
     # read on its own (ImportLog), so one the schema no longer reads is skipped, not fatal
     guest_logs: list[dict[str, Any]] | None = Field(default=None, max_length=GUEST_LOGS_SENT)
     client_request_id: UUID
+    # Retry after a failed answer names the first request (R23): its turn is kept under
+    # that request's key, so a turn whose commit was lost is never saved twice
+    retry_of: UUID | None = None
     contract_version: int = Field(ge=1)
     # The device's IANA time zone ("Asia/Kolkata"), not its clock (Part E #51); none: UTC
     timezone: str | None = Field(default=None, max_length=64)

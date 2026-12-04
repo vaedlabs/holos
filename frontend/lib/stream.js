@@ -20,7 +20,9 @@
  * `interrupted` the server may have finished the answer, saved entries included, so
  * Retry sends the same request ID first: the server attaches it to that request instead
  * of answering, and logging, again (Part E #67). `duplicate_request` or `expired` means
- * it has no answer to give: then a new ID.
+ * it has no answer to give: then a new ID. Every Retry also names the first request
+ * (`retry_of`, R23): if its turn was saved after all, the answer is `saved`, and the chat
+ * shows that turn from the history.
  */
 
 import { API_URL, csrfToken, errorOf, forgetSession } from './api'
