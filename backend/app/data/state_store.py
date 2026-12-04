@@ -290,9 +290,11 @@ class StateStore:
     @staticmethod
     async def _seconds_left(conn: AsyncConnection, keys: list[str], soonest: bool = False) -> int:
         agg = "min" if soonest else "max"
+        # clock_timestamp(), not now(): now() is when this transaction began, which may be
+        # before it waited on the winner's row, so a 60 s lease read as 61 s left
         seconds = await conn.scalar(
             text(
-                f"SELECT ceil(extract(epoch FROM {agg}(expires_at) - now())) "
+                f"SELECT ceil(extract(epoch FROM {agg}(expires_at) - clock_timestamp())) "
                 "FROM inflight_leases WHERE principal_key = ANY(:keys)"
             ),
             {"keys": keys},
