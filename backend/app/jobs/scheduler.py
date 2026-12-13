@@ -34,6 +34,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -99,9 +100,10 @@ class Jobs:
         self.streams = StreamStore(self.engine)
 
     def tasks(self) -> dict[str, Callable[[], Awaitable[int]]]:
-        tasks = {"sessions": self.state.purge_expired_sessions,
-                 "crisis_flags": self.state.purge_expired_flags}
-        tasks |= {name: (lambda sql=sql: self._delete(sql)) for name, sql in _DELETES.items()}
+        tasks: dict[str, Callable[[], Awaitable[int]]] = {
+            "sessions": self.state.purge_expired_sessions,
+            "crisis_flags": self.state.purge_expired_flags}
+        tasks |= {name: partial(self._delete, sql) for name, sql in _DELETES.items()}
         return tasks | {"streams": self._streams, "activity_alert": self._new_activities,
                         "unresolved_terms": self._terms,
                         # Before the retry, so photos it queues are deleted in the same run
@@ -109,13 +111,13 @@ class Jobs:
                         "image_deletions": lambda: retry_deletions(self.engine, self.images),
                         "failure_alert": self._failure_rate}
 
-    async def run_once(self) -> dict[str, int] | None:
+    async def run_once(self) -> dict[str, int | None] | None:
         """Each task once; how many rows each removed (None for one that failed)."""
         async with self.engine.connect() as conn, conn.begin():
             if not await conn.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"),
                                      {"k": LOCK_KEY}):
                 return None
-            done = {}
+            done: dict[str, int | None] = {}
             for name, task in self.tasks().items():
                 REQUEST_ID.set(f"job:{name}")  # its log lines say which task wrote them (R14)
                 try:

@@ -21,7 +21,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from app.agents.base import decisions_of
@@ -382,7 +382,7 @@ def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
 def _call_agent(call: str) -> AgentName | None:
     if call == "meal_photo":
         return "nutrition"
-    return call if call in AGENTS else None  # type: ignore[return-value]
+    return cast(AgentName, call) if call in AGENTS else None  # in AGENTS: a coach's name
 
 
 def _tool_status(outcome: str) -> str:

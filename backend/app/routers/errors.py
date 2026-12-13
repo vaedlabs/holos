@@ -1,5 +1,7 @@
 """The error body for C.2 stages 1-7: an HTTP status with {code, message, retry_after?}."""
 
+from typing import Any
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -12,8 +14,8 @@ class ApiError(Exception):
         self.message = message
         self.retry_after = retry_after
 
-    def body(self) -> dict:
-        body = {"code": self.code, "message": self.message}
+    def body(self) -> dict[str, Any]:
+        body: dict[str, Any] = {"code": self.code, "message": self.message}
         if self.retry_after is not None:
             body["retry_after"] = self.retry_after
         return body

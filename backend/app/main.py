@@ -89,7 +89,8 @@ app = FastAPI(
 )
 
 register_error_handlers(app)
-app.add_exception_handler(ApiError, api_error_handler)
+# Starlette types a handler as taking any Exception; it calls this one only for ApiError
+app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]  # see above
 
 # Middleware: the last one added runs first. The request ID wraps everything, so every log
 # line has it; security headers wrap the rest; CORS wraps the flood limit, so preflights never

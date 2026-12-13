@@ -14,6 +14,7 @@ import hmac
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
+from typing import Literal, cast
 
 from fastapi import Request
 
@@ -99,8 +100,9 @@ class Principal:
     ip_key: str  # of this request, not of the session's start
 
     @property
-    def mode(self) -> str:
-        return self.session.mode
+    def mode(self) -> Literal["guest", "account"]:
+        # The column holds one of them (ck_sessions_mode)
+        return cast(Literal["guest", "account"], self.session.mode)
 
     @property
     def user_id(self) -> int | None:

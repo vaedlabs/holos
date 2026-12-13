@@ -11,7 +11,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, cast
 
 from dotenv import load_dotenv
 
@@ -32,10 +32,8 @@ class SettingsError(RuntimeError):
     pass
 
 
-def _hidden():
-    """A secret kept out of the object's repr: printed, logged or shown in a failed test's
-    diff, Settings would otherwise write every key and password in full."""
-    return field(repr=False)
+# field(repr=False): a secret kept out of the object's repr. Printed, logged or shown in a
+# failed test's diff, Settings would otherwise write every key and password in full
 
 
 @dataclass(frozen=True)
@@ -44,22 +42,22 @@ class ObjectStore:
 
     url: str
     bucket: str
-    key: str = _hidden()
-    secret: str = _hidden()
+    key: str = field(repr=False)
+    secret: str = field(repr=False)
     region: str = "auto"
 
 
 @dataclass(frozen=True)
 class Settings:
-    session_secret: bytes = _hidden()
-    ip_salt_secret: bytes = _hidden()
+    session_secret: bytes = field(repr=False)
+    ip_salt_secret: bytes = field(repr=False)
     app_origin: str
     api_origin: str
     trusted_proxy: TrustedProxy
-    turnstile_secret: str = _hidden()
-    turnstile_interactive_secret: str = _hidden()
+    turnstile_secret: str = field(repr=False)
+    turnstile_interactive_secret: str = field(repr=False)
     environment: str
-    database_url: str = _hidden()  # carries the database password
+    database_url: str = field(repr=False)  # carries the database password
     # None only with llm_mode "fake", which never holds a provider key
     openai_api_key: str | None = field(default=None, repr=False)
     tavily_billing_day: int = 1  # day of the month Tavily's credits reset (C.12 month)
@@ -131,7 +129,7 @@ def _log_format() -> LogFormat:
     value = os.getenv("LOG_FORMAT", "text").strip().lower()
     if value not in ("text", "json"):
         raise SettingsError("LOG_FORMAT must be text or json")
-    return value  # type: ignore[return-value]
+    return cast(LogFormat, value)  # one of them: checked above
 
 
 def _fake_mode() -> bool:
@@ -178,7 +176,7 @@ def load_settings() -> Settings:
         ip_salt_secret=ip_salt,
         app_origin=_origin("APP_ORIGIN"),
         api_origin=_origin("API_ORIGIN"),
-        trusted_proxy=proxy,
+        trusted_proxy=cast(TrustedProxy, proxy),  # one of them: checked above
         turnstile_secret=_required("TURNSTILE_SECRET_KEY"),
         turnstile_interactive_secret=_required("TURNSTILE_INTERACTIVE_SECRET_KEY"),
         environment=os.getenv("ENVIRONMENT", "development"),

@@ -172,16 +172,17 @@ def _clean(data: bytes) -> bytes:
             # this exact cap, read from the header, also holds if other code changes the global
             if img.width * img.height > MAX_IMAGE_PIXELS:
                 raise _unsupported()
-            img = ImageOps.exif_transpose(img)  # keep the photo upright once EXIF is gone
-            img.thumbnail((limits.IMAGE_MAX_SIDE_PX, limits.IMAGE_MAX_SIDE_PX))
-            if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-                rgba = img.convert("RGBA")
-                img = Image.new("RGB", rgba.size, "white")
-                img.paste(rgba, mask=rgba.getchannel("A"))
-            img = img.convert("RGB")
-            img.info.clear()  # JPEG comments and other metadata would be written back
+            # A plain image from here on, no longer the opened file
+            photo = ImageOps.exif_transpose(img)  # keep the photo upright once EXIF is gone
+            photo.thumbnail((limits.IMAGE_MAX_SIDE_PX, limits.IMAGE_MAX_SIDE_PX))
+            if photo.mode in ("RGBA", "LA", "PA") or "transparency" in photo.info:
+                rgba = photo.convert("RGBA")
+                photo = Image.new("RGB", rgba.size, "white")
+                photo.paste(rgba, mask=rgba.getchannel("A"))
+            photo = photo.convert("RGB")
+            photo.info.clear()  # JPEG comments and other metadata would be written back
             out = io.BytesIO()
-            img.save(out, format="JPEG", quality=JPEG_QUALITY)
+            photo.save(out, format="JPEG", quality=JPEG_QUALITY)
     except (UnidentifiedImageError, Image.DecompressionBombError,
             Image.DecompressionBombWarning, OSError, ValueError, SyntaxError):
         raise _unsupported() from None

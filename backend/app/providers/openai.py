@@ -63,8 +63,9 @@ class OpenAIProvider:
     def __init__(self, api_key: str, http_client: httpx.AsyncClient | None = None):
         # openai 3.x is typed for httpx2 but takes an httpx client too, and maps its errors
         # (openai/_httpx2.py); the live paid tests run it so
-        self._client = openai.AsyncOpenAI(api_key=api_key, max_retries=0,
-                                          http_client=http_client)  # type: ignore[arg-type]
+        self._client = openai.AsyncOpenAI(
+            api_key=api_key, max_retries=0,
+            http_client=http_client)  # type: ignore[arg-type]  # httpx: see above
 
     async def generate(
         self,

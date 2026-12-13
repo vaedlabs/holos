@@ -209,9 +209,9 @@ class _ReplyBase(_LLMModel):
         # The content decides, so a reply isn't failed and retried over its label (live,
         # 3 in 378 coach replies, Part D): items make it a plan, a plan without items is
         # an answer, and only a clarify asks a follow-up question
-        if self.items and self.kind != "plan":  # type: ignore[attr-defined]
+        if self.items and self.kind != "plan":  # type: ignore[attr-defined]  # each reply model's own
             self.kind = "plan"
-        elif not self.items and self.kind == "plan":  # type: ignore[attr-defined]
+        elif not self.items and self.kind == "plan":  # type: ignore[attr-defined]  # each reply model's own
             self.kind = "answer"
         if self.kind != "clarify":
             self.follow_up = None
