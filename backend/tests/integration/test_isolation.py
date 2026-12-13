@@ -28,6 +28,7 @@ the order calls happen to run in, so the idle and loaded runs wait the same fake
 import asyncio
 import gc
 import hashlib
+import os
 import statistics
 import sys
 import threading
@@ -71,7 +72,9 @@ PLAN_S = ROUTER.p90 + 2 * NUTRITION.p90 + SEARCH_S[1] + SUMMARY.p90
 ASK_S = ROUTER.p90 + PHYSICAL.p90
 pytestmark.append(pytest.mark.timeout(int(2 * ROUNDS * (PLANS * PLAN_S + ASKS * ASK_S))))
 
-WITHIN = 1.25  # the push limit; nightly 1.10 (P6.5)
+# The push limit leaves room for a shared runner's noise; the nightly run holds it to the
+# strict one (P6.5)
+WITHIN = 1.10 if os.environ.get("LOAD_STRICT") == "1" else 1.25
 STALL_S = 0.05
 TICK_S = 0.005
 
