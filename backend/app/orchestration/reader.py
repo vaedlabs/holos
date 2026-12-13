@@ -27,19 +27,23 @@ sentence the word lists keep, a real catch (दही suggested to a vegan).
 """
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel
 
 from app.agents.schemas import UserProfile
 from app.guardrails.gate import prose_sentences, read_key
-from app.guardrails.loader import get_guardrails
+from app.guardrails.loader import CatalogueItem, get_guardrails
 from app.providers import CallPlan, MalformedOutput, ProviderError, ResilientProvider, Turn
 
 _catalogue = get_guardrails().catalogue
 ITEMS = (*(e.id for e in _catalogue.exercises), *(p.id for p in _catalogue.practices),
          *(i.name for i in _catalogue.ingredients))
-Item = Literal[ITEMS]  # the answer can only name a catalogue entry
+# The answer can only name a catalogue entry; built from it at import, so to mypy a str
+if TYPE_CHECKING:
+    Item = str
+else:
+    Item = Literal[ITEMS]
 Read = dict[str, tuple[str, ...]]  # read_key(sentence) -> the items it recommends
 
 
@@ -57,7 +61,7 @@ class ReaderReply(BaseModel):
     sentences: list[ReaderSentence]
 
 
-def _entry(key: str, item) -> str:
+def _entry(key: str, item: CatalogueItem) -> str:
     named = item.name.lower() != key.replace("_", " ")
     return (key + (f" = {item.name}" if named else "")
             + (f" ({', '.join(item.aliases)})" if item.aliases else ""))

@@ -24,6 +24,7 @@ languages in Latin letters are the model's call.
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -149,7 +150,7 @@ class RouteDecision:
     usage: Usage | None = None  # the model call's usage, when there was one
 
 
-def _ordered(agents) -> tuple[AgentName, ...]:
+def _ordered(agents: Iterable[str]) -> tuple[AgentName, ...]:
     return tuple(a for a in AGENT_ORDER if a in agents)
 
 

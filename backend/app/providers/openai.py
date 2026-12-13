@@ -36,6 +36,7 @@ from .base import (
     Opened,
     Progress,
     ProviderError,
+    ProviderName,
     ProviderTimeout,
     ProviderUnavailable,
     RateLimited,
@@ -56,7 +57,7 @@ FINAL_EVENTS = frozenset({"response.completed", "response.incomplete"})
 
 
 class OpenAIProvider:
-    name = "openai"
+    name: ProviderName = "openai"
     streams = True
 
     def __init__(self, api_key: str, http_client: httpx.AsyncClient | None = None):

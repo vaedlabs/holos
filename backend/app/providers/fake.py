@@ -7,7 +7,16 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .base import GenerateOptions, LLMResult, Message, ModelTurn, Opened, Progress, ToolSpec
+from .base import (
+    GenerateOptions,
+    LLMResult,
+    Message,
+    ModelTurn,
+    Opened,
+    Progress,
+    ProviderName,
+    ToolSpec,
+)
 
 
 @dataclass(frozen=True)
@@ -48,7 +57,7 @@ class FakeCall:
 class FakeProvider:
     script: list[Step] = field(default_factory=list)
     delay_s: float = 0.0
-    name: str = "fake"
+    name: ProviderName = "fake"
     streams: bool = False  # True: the ResilientProvider applies its silence rules
     request_id: str | None = None  # reported to `opened` when a call starts
     calls: list[FakeCall] = field(default_factory=list)

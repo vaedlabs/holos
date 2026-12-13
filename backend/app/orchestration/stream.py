@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi.responses import StreamingResponse
 
@@ -42,7 +43,7 @@ class LiveSink:
     """The connection's own queue: events in the order the composer sent them."""
 
     def __init__(self) -> None:
-        self._queue: asyncio.Queue = asyncio.Queue()
+        self._queue: asyncio.Queue[Any] = asyncio.Queue()  # events, then _END
         self._next = 0
         # Being saved, so perhaps in the database already: if the job ends now they go first
         self._saving: tuple[list[Event], bool] = ([], False)

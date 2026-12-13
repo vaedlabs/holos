@@ -21,7 +21,8 @@ import socket
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
+from typing import Any
 
 from app.data.stream_store import HEARTBEAT_S, Event, RequestEnded, StreamStore
 from app.observability.background import record
@@ -41,7 +42,7 @@ DEADLINE_GRACE_S = 5
 
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
-_running: set[asyncio.Task] = set()
+_running: set[asyncio.Task[None]] = set()
 # Since the last settle(): which tasks ended badly, and how. Bounded: in a running server only
 # the shutdown reads it, and a long-lived process must not grow with every failed job
 _ended_badly: deque[str] = deque(maxlen=100)
@@ -56,8 +57,8 @@ def running() -> int:
     return len(_running)
 
 
-def spawn(coro, live: LiveSink | None = None, streams: StreamStore | None = None,
-          trace_id: str = "") -> asyncio.Task:
+def spawn(coro: Coroutine[Any, Any, None], live: LiveSink | None = None,
+          streams: StreamStore | None = None, trace_id: str = "") -> asyncio.Task[None]:
     """Run `coro` as a task of its own. With `live`, the task's end ends the stream: a
     callback runs however the task ends, even cancelled before it started."""
     task = asyncio.get_running_loop().create_task(coro)
@@ -69,12 +70,12 @@ def spawn(coro, live: LiveSink | None = None, streams: StreamStore | None = None
     return task
 
 
-def _note_end(task: asyncio.Task) -> None:
+def _note_end(task: asyncio.Task[Any]) -> None:
     if task.cancelled() or task.exception() is not None:
         _ended_badly.append(f"{task.get_name()}: {cause(task)}")
 
 
-def _ended(task: asyncio.Task, live: LiveSink, streams: StreamStore | None,
+def _ended(task: asyncio.Task[Any], live: LiveSink, streams: StreamStore | None,
            trace_id: str) -> None:
     if live.ended:
         return
@@ -93,7 +94,7 @@ async def _end_saved(streams: StreamStore, trace_id: str, tail: list[Event]) -> 
                       "heartbeat stops", trace_id)
 
 
-def waiting_at(task: asyncio.Task | None) -> str:
+def waiting_at(task: asyncio.Task[Any] | None) -> str:
     """Where a task waits: each coroutine down its await chain, outermost first (a task's
     own stack shows only the outermost one)."""
     steps = []
@@ -109,7 +110,7 @@ def waiting_at(task: asyncio.Task | None) -> str:
     return " > ".join(steps) or "unknown"
 
 
-def cause(task: asyncio.Task) -> str:
+def cause(task: asyncio.Task[Any]) -> str:
     """How a finished task ended, in words."""
     if task.cancelled():
         return "cancelled"
@@ -147,7 +148,7 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
     # The job outlives its request: its lines carry the trace (and the request ID the task
     # was started with), whichever request is reading the stream (R14)
     TRACE_ID.set(trace_id)
-    helpers: list[asyncio.Task] = []
+    helpers: list[asyncio.Task[Any]] = []
     tail: list[Event] = []  # what the live stream was ended with, if the job broke
 
     async def work() -> None:

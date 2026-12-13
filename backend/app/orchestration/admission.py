@@ -123,8 +123,7 @@ async def admit(
     breaker: CircuitBreaker | None = None,
 ) -> Admitted:
     # The provider is failing: refuse at once rather than start a doomed request (C.13)
-    down_for = breaker.retry_after() if breaker is not None else None
-    if down_for is not None:
+    if breaker is not None and (down_for := breaker.retry_after()) is not None:
         raise _refused("provider_account" if breaker.account else "global_slot",
                       math.ceil(down_for))
     now = datetime.now(UTC)
@@ -145,5 +144,5 @@ async def admit(
     if not result.admitted:
         retry_after = (SERVER_BUSY_RETRY_S if result.refused_by == "global_slot"
                        else result.retry_after)
-        raise _refused(result.refused_by, retry_after)
+        raise _refused(result.refused_by or "global_slot", retry_after)
     return Admitted(trace_id, principal, keys, search_keys(principal, billing_day, now), store)
