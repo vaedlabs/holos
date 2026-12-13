@@ -60,7 +60,10 @@ class OpenAIProvider:
     streams = True
 
     def __init__(self, api_key: str, http_client: httpx.AsyncClient | None = None):
-        self._client = openai.AsyncOpenAI(api_key=api_key, max_retries=0, http_client=http_client)
+        # openai 3.x is typed for httpx2 but takes an httpx client too, and maps its errors
+        # (openai/_httpx2.py); the live paid tests run it so
+        self._client = openai.AsyncOpenAI(api_key=api_key, max_retries=0,
+                                          http_client=http_client)  # type: ignore[arg-type]
 
     async def generate(
         self,
@@ -231,7 +234,8 @@ def _to_result(response: Any, model: str, schema: type[BaseModel] | None,
                      request_id=request_id or getattr(response, "id", None))
 
 
-def _retry_after(response: httpx.Response | None) -> float | None:
+def _retry_after(response: Any) -> float | None:
+    """From an httpx or an httpx2 response: openai 3.x raises with either."""
     if response is None:
         return None
     try:

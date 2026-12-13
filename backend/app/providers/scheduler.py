@@ -19,7 +19,7 @@ import asyncio
 import itertools
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -35,7 +35,7 @@ SLOT_TIME_START_S = speeds.PHYSICAL.p50
 SLOT_TIME_WEIGHT = 0.1  # weight of each new call in the running average
 
 
-def _new_future() -> asyncio.Future:
+def _new_future() -> asyncio.Future[None]:
     return asyncio.get_running_loop().create_future()
 
 
@@ -47,7 +47,7 @@ class _Waiter:
     provider: str
     start_by: float | None = None
     arrival: int = field(default_factory=lambda: next(_arrivals))
-    future: asyncio.Future = field(default_factory=_new_future)
+    future: asyncio.Future[None] = field(default_factory=_new_future)
 
 
 class FairScheduler:
@@ -70,7 +70,8 @@ class FairScheduler:
         self._waiting: OrderedDict[str, deque[_Waiter]] = OrderedDict()
 
     @asynccontextmanager
-    async def slot(self, provider: str, principal: str, start_by: float | None = None):
+    async def slot(self, provider: str, principal: str,
+                   start_by: float | None = None) -> AsyncIterator[None]:
         await self.acquire(provider, principal, start_by)
         started = self._clock()
         try:
