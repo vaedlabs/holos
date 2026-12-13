@@ -51,7 +51,7 @@ from app.config.limits import REASONING_ALLOWANCE_LOW, TOOL_ROUNDS
 from app.config.speeds import TIMEOUT_OVERSHOOT_S, Speed
 from app.guardrails.gate import gate
 from app.guardrails.types import GateResult
-from app.observability.tracer import Trace, cause_of
+from app.observability.tracer import Cause, Trace, cause_of
 from app.providers import (
     AccountFailure,
     CallPlan,
@@ -148,6 +148,11 @@ class AgentRun:
     read: Reader | None = None
 
 
+def _trace(run: AgentRun) -> Trace:
+    assert run.trace is not None  # BaseAgent.run gives every run its trace
+    return run.trace
+
+
 @dataclass
 class _Try:
     reply: BaseModel | None = None
@@ -156,6 +161,7 @@ class _Try:
     why: str = ""  # the retry's category for the trace: blocked, a cause
     messages: list[Message] = field(default_factory=list)
     unbacked: bool = False  # a "logged" claim removed with nothing saved (Part E #65)
+    cause: Cause | None = None  # a reply that wasn't valid: why
 
 
 class BaseAgent:
@@ -213,20 +219,22 @@ class BaseAgent:
             if attempt:
                 # Holos's own check: it keeps the first try's writes and can't log
                 run.tools.writes = "off"
-                run.trace.step("retry", self.domain, detail=last.why)
+                assert last is not None
+                _trace(run).step("retry", self.domain, detail=last.why)
             began = self.clock()
             try:
                 current = await self._try(messages, run, speed, reply_speed, photo)
             except MalformedOutput as exc:
                 current = _Try(retry_because=f"The reply wasn't valid: {str(exc)[:300]}",
-                               why=exc.cause, messages=messages)
+                               why=exc.cause, cause=exc.cause, messages=messages)
             last = current
             if (current.retry_because is None or attempt
                     or not self._room_to_retry(run, self.clock() - began, speed)):
                 break
             messages = [*current.messages, Turn("holos", current.retry_because)]
+        assert last is not None  # the loop runs at least once
         if last.gated is None:
-            raise MalformedOutput("no valid reply after the retry", cause=last.why or None)
+            raise MalformedOutput("no valid reply after the retry", cause=last.cause)
         return await self._finish(last, run, speed)
 
     # --- One try: tool rounds, the reply, the gate ---
@@ -243,7 +251,7 @@ class BaseAgent:
             tools = round_ < TOOL_ROUNDS and left >= speed.p95 + reserve
             plan = CallPlan(deadline=run.deadline - reserve if tools else run.deadline,
                             speed=reply_speed, principal=run.principal, meter=run.meter,
-                            kind="meal_photo" if photo else self.domain, trace=run.trace)
+                            kind="meal_photo" if photo else self.domain, trace=_trace(run))
             result = await self.llm.generate(messages, plan=plan, system=self.system,
                                              tools=specs if tools and specs else None,
                                              schema=self.schema)
@@ -262,14 +270,14 @@ class BaseAgent:
     async def _run_tools(self, result: LLMResult, run: AgentRun) -> list[Message]:
         async def one(call) -> ToolResult:
             tool = self.tools.get(call.name)
-            began = run.trace.ms()
+            began = _trace(run).ms()
             output = (await tool.run(call.arguments, run.tools) if tool is not None
                       else {"status": "unknown_tool"})
             status = output.get("status", "ok") if isinstance(output, dict) else "ok"
             code = output.get("code") if isinstance(output, dict) else None
             # "refused:writes_off": the code is countable on the stored trace (C.10)
             outcome = f"{status}:{code}" if code else str(status)
-            run.trace.step("tool_call", self.domain, outcome, call.name, began)
+            _trace(run).step("tool_call", self.domain, outcome, call.name, began)
             return ToolResult(call.id, call.name, output)
 
         return list(await asyncio.gather(*(one(c) for c in result.tool_calls)))
@@ -279,7 +287,7 @@ class BaseAgent:
         gated = gate(self.domain, reply.model_dump(mode="json"), run.profile or _NO_PROFILE,
                      purpose="photo" if photo else "plan", read=read,
                      had=run.tools.read_logs, **_staged(run))
-        run.trace.step("gate", self.domain, gated.action)
+        _trace(run).step("gate", self.domain, gated.action)
         run.decided += decisions_of(gated)
         because, why = None, ""
         unbacked = (any(s.kind == "write_claim" for s in gated.scrubbed)
@@ -302,6 +310,7 @@ class BaseAgent:
 
     async def _finish(self, last: _Try, run: AgentRun, speed: Speed) -> AgentResult:
         gated = last.gated
+        assert gated is not None  # _run finishes only a gated try
         content = dict(gated.content)
         blocked = set(gated.blocked_items)
         kept = [(item, verdict) for item, verdict in zip(content.get("items", []),
@@ -309,7 +318,7 @@ class BaseAgent:
                 if verdict.index not in blocked]
         warnings = list(gated.caveats)
         if last.unbacked and not run.tools.staged_writes:
-            run.trace.step("log_claim_unbacked", self.domain)
+            _trace(run).step("log_claim_unbacked", self.domain)
             warnings.append(NOT_LOGGED)
         if blocked:
             reasons = sorted({d.reason for d in gated.decisions if d.action == "block"})
@@ -344,13 +353,14 @@ class BaseAgent:
         """Nothing safe was left: the coach says why in its own words, without items.
         Its reply is gated like any other; if it fails, the fixed reply (Part E #38)."""
         gated = last.gated
-        began = run.trace.ms()
+        assert gated is not None
+        began = _trace(run).ms()
         reply = None
         run.tools.writes = "off"  # no tools on this call; the backstop all the same
         if self._time_left(run, speed):
             note = EXPLAIN.format(what=what, reasons=_blocked(gated) or "unsafe content")
             plan = CallPlan(deadline=run.deadline, speed=speed, principal=run.principal,
-                            meter=run.meter, kind=self.domain, trace=run.trace)
+                            meter=run.meter, kind=self.domain, trace=_trace(run))
             try:
                 result = await self.llm.generate([*last.messages, Turn("holos", note)],
                                                  plan=plan, system=self.system,
@@ -367,12 +377,12 @@ class BaseAgent:
                         read=await _read(run, reply), **_staged(run))
             run.decided += decisions_of(told)
             if told.content.get("summary"):
-                run.trace.step("explain", self.domain, began_ms=began)
+                _trace(run).step("explain", self.domain, began_ms=began)
                 return AgentResult(
                     reply=self.schema.model_validate(told.content), warnings=warnings,
                     removed_count=len(gated.blocked_items),
                     decisions=[*decisions_of(gated), *decisions_of(told), *run.tools.decisions])
-        run.trace.step("explain", self.domain, "fixed_reply", began_ms=began)
+        _trace(run).step("explain", self.domain, "fixed_reply", began_ms=began)
         # The food coach's own field: null, since foods were found, so the reply stands
         # (P4.17)
         own = {"photo_shows_food": None} if "photo_shows_food" in self.schema.model_fields else {}
@@ -384,7 +394,7 @@ class BaseAgent:
 
     def _failed(self, run: AgentRun, error: AgentError, cause: str) -> AgentResult:
         """No answer: the app shows a status with Retry, not a chat message (C.5)."""
-        run.trace.step("failed", self.domain, cause)
+        _trace(run).step("failed", self.domain, cause)
         return AgentResult(reply=None, error=error, decisions=list(run.tools.decisions))
 
     # --- Helpers ---

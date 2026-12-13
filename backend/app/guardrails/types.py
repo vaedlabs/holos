@@ -123,11 +123,15 @@ ACTION_ORDER: dict[Action, int] = {"allow": 0, "warn": 1, "block": 2}
 
 
 class ProfileLike(Protocol):
-    """What the gate reads from a profile; schemas.UserProfile fits."""
+    """What the gate reads from a profile; schemas.UserProfile fits. Read-only, so a
+    profile with lists fits as well as one with tuples."""
 
-    condition_ids: Sequence[str]
-    allergen_tags: Sequence[str]
-    diet_tags: Sequence[str]
+    @property
+    def condition_ids(self) -> Sequence[str]: ...
+    @property
+    def allergen_tags(self) -> Sequence[str]: ...
+    @property
+    def diet_tags(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True)
