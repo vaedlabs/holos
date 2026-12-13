@@ -1,0 +1,159 @@
+name: Nightly
+
+# What push CI can't run: the real model and search calls, and the load test at its strict
+# limit (P6.5). By hand until three runs in a row are green; then a schedule
+on:
+  workflow_dispatch:
+
+# Two runs never overlap: each spends on the dev projects, and the load test measures timing
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+# As ci.yml's backend job, with the dev projects' real keys (repository secrets) in place of
+# the placeholders. Turnstile's live tests use Cloudflare's public test secrets
+env:
+  DATABASE_URL: postgresql+psycopg://holos:holos@localhost:5432/postgres
+  TEST_DATABASE_URL: postgresql+psycopg://holos:holos@localhost:5432/holos_test
+  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+  SESSION_SECRET: ci-session-secret-placeholder-at-least-32-bytes
+  IP_SALT_SECRET: ci-ip-salt-secret-placeholder-at-least-32-bytes
+  APP_ORIGIN: http://localhost:3000
+  API_ORIGIN: http://localhost:8000
+  TRUSTED_PROXY: none
+  TURNSTILE_SECRET_KEY: 1x0000000000000000000000000000000AA
+  TURNSTILE_INTERACTIVE_SECRET_KEY: 1x0000000000000000000000000000000AA
+  ENVIRONMENT: test
+
+jobs:
+  # The providers, the router, the coaches and the reader against the real models
+  paid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: holos
+          POSTGRES_PASSWORD: holos
+          POSTGRES_DB: holos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U holos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # Without a real key the paid tests skip: a missing secret would be a green run that
+      # tested nothing, so it fails here, naming the secret
+      - name: The dev projects' keys are set
+        run: |
+          for name in OPENAI_API_KEY TAVILY_API_KEY; do
+            test -n "${!name}" || { echo "::error::repository secret $name is not set"; exit 1; }
+          done
+      # The evals record in their own job; -n 0: paid runs in one process (R19)
+      - run: pytest -m paid tests/paid -n 0
+
+  # The load test at the strict limit (1.10, not push's 1.25)
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: holos
+          POSTGRES_PASSWORD: holos
+          POSTGRES_DB: holos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U holos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      - name: Load test, strict
+        run: pytest -m load -s -n 0
+        env:
+          LOAD_STRICT: "1"
+
+  # Every scenario live against the real models, in 4 shards of about 15 minutes (all of them in
+  # one job take about an hour, D098). The recordings and EVALS.md are written in the runner's
+  # copy and kept as an artifact, never committed: a recording changes only by hand
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # A failing shard doesn't stop the others: each scenario's result is worth having
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: holos
+          POSTGRES_PASSWORD: holos
+          POSTGRES_DB: holos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U holos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # Without a real key the paid tests skip: a missing secret would be a green run that
+      # tested nothing, so it fails here, naming the secret
+      - name: The dev projects' keys are set
+        run: |
+          for name in OPENAI_API_KEY TAVILY_API_KEY; do
+            test -n "${!name}" || { echo "::error::repository secret $name is not set"; exit 1; }
+          done
+      # Every 4th scenario, from the shard's own; EVALS_ONLY picks them (test_evals.py)
+      - name: The shard's scenarios
+        run: |
+          ids=$(PYTHONPATH=../evalkit python -c "from evals.scenarios import holos_scenarios as h; print(','.join(s.id for i, s in enumerate(h()) if i % 4 == ${{ matrix.shard }}))")
+          echo "EVALS_ONLY=$ids" >> "$GITHUB_ENV"
+      - run: pytest -m paid tests/integration/test_evals.py -n 0
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: evals-live-${{ matrix.shard }}
+          path: |
+            backend/evals/EVALS.md
+            backend/evals/recordings/
+          retention-days: 14
