@@ -43,7 +43,7 @@ _ODD = text("""
 def owned_key(key: str, user_id: int) -> bool:
     """An exact single-photo key, and the message's own user's: nothing else is deleted."""
     m = KEY.fullmatch(key)
-    return bool(m) and int(m.group(1) or m.group(2)) == user_id
+    return m is not None and int(m.group(1) or m.group(2)) == user_id
 
 
 async def expire_photos(engine: AsyncEngine, days: int = PHOTO_RETENTION_DAYS,
