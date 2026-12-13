@@ -33,7 +33,8 @@ A user with allergies or a diet also gets PHOTO_CAVEAT on the reply.
 
 import copy
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from typing import Any
 
@@ -168,7 +169,7 @@ LOOKS_AHEAD = re.compile(
 )
 
 
-def _as_list(value: Any) -> list:
+def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
@@ -234,8 +235,8 @@ class _Check:
 
     # --- Rules on tags ---
 
-    def _tag_hits(self, entry: Entry, allergens: set[str], conflicts: set[str],
-                  may: set[str] = frozenset()) -> list[Rule]:
+    def _tag_hits(self, entry: Entry, allergens: AbstractSet[str], conflicts: AbstractSet[str],
+                  may: AbstractSet[str] = frozenset()) -> list[Rule]:
         hits = []
         for rule in self.tag_rules[entry.kind]:
             if entry.kind in ("ingredient", "food"):
@@ -257,8 +258,9 @@ class _Check:
         # would only add a decision nobody sees (P6.2)
         return self._tag_hits(entry, set(entry.allergens), set(entry.diet_conflicts))
 
-    def _attributes(self, hits: list[Rule], allergens: set[str] = frozenset(),
-                    conflicts: set[str] = frozenset(), may: set[str] = frozenset()
+    def _attributes(self, hits: list[Rule], allergens: AbstractSet[str] = frozenset(),
+                    conflicts: AbstractSet[str] = frozenset(),
+                    may: AbstractSet[str] = frozenset()
                     ) -> tuple[tuple[str, tuple[str, ...]], ...]:
         out = []
         for rule in hits:
@@ -279,7 +281,8 @@ class _Check:
 
     def catalogue_item(self, index: int, item: Any, kind: str) -> ItemVerdict:
         table = self.matcher.exercises if kind == "exercise" else self.matcher.practices
-        entry = table.get(item.get("catalogue_id")) if isinstance(item, Mapping) else None
+        key = item.get("catalogue_id") if isinstance(item, Mapping) else None
+        entry = table.get(key) if isinstance(key, str) else None
         if entry is None:
             self.malformed = True
             label = str(item.get("catalogue_id")) if isinstance(item, Mapping) else "?"
@@ -288,7 +291,7 @@ class _Check:
         hits = self.entry_hits(entry)
         return replace(self._verdict(index, hits, entry.name), attributes=self._attributes(hits))
 
-    def other_activity(self, index: int, item: Mapping[str, Any]) -> ItemVerdict:
+    def other_activity(self, index: int, item: MutableMapping[str, Any]) -> ItemVerdict:
         """A logged activity the catalogue doesn't have: its name is prose, checked like
         a note, and with a health condition in the profile it is marked as not checked
         (as an unknown ingredient is with allergies). Saved either way: it was done."""
@@ -331,7 +334,7 @@ class _Check:
         if unknown and self.allergies:
             d = self.decision("warn", UNCHECKED_RULE, UNCHECKED_REASON, unknown)
             caveat = f"{UNCHECKED_REASON}: {', '.join(unknown)}"
-            verdict = ItemVerdict(index, max(verdict.action, "warn", key=ACTION_ORDER.get),
+            verdict = ItemVerdict(index, max(verdict.action, "warn", key=ACTION_ORDER.__getitem__),
                                   (*verdict.caveats, caveat), (*verdict.decisions, d),
                                   (*verdict.attributes, (UNCHECKED_RULE, tuple(unknown))))
         return verdict
@@ -357,7 +360,8 @@ class _Check:
 
     def _verdict(self, index: int, hits: list[Rule], name: str) -> ItemVerdict:
         decisions = tuple(self.decision(r.severity.value, r.id, r.reason, [name]) for r in hits)
-        action = max((d.action for d in decisions), key=ACTION_ORDER.get, default="allow")
+        action: Action = max((d.action for d in decisions), key=ACTION_ORDER.__getitem__,
+                             default="allow")
         caveats = tuple(d.reason for d in decisions if d.action == "warn")
         return ItemVerdict(index, action, caveats, decisions)
 
@@ -409,27 +413,29 @@ class _Check:
         return ok
 
     def result(self, content: Any, items: list[ItemVerdict]) -> GateResult:
-        action = max((d.action for d in self.decisions), key=ACTION_ORDER.get, default="allow")
-        caveats = ()
+        action: Action = max((d.action for d in self.decisions), key=ACTION_ORDER.__getitem__,
+                             default="allow")
+        caveats: tuple[str, ...] = ()
         if self.purpose == "photo" and (self.allergies or self.profile.diet_tags):
             caveats = (PHOTO_CAVEAT,)
         return GateResult(action, tuple(self.decisions), content, tuple(items),
                           tuple(self.scrubbed), self.malformed, caveats)
 
 
-def strip_links(text: str, allowed: set[str] = frozenset(),
+def strip_links(text: str, allowed: AbstractSet[str] = frozenset(),
                 removed: Callable[[str], None] = lambda found: None) -> str:
     """Links out (a markdown link keeps its label), except `allowed` domains."""
-    def drop(match: re.Match) -> str:
+    def drop(match: re.Match[str]) -> str:
         found = match.group(0)
         if found.lower().rstrip(".,;:!?") in allowed:
             return found
         removed(found)
         return ""
 
-    def label(match: re.Match) -> str:
+    def label(match: re.Match[str]) -> str:
         removed(match.group(0))
-        return match.group(1)
+        text: str = match.group(1)  # the pattern's label group always takes part
+        return text
 
     text = MARKDOWN_LINK.sub(label, text)
     for pattern in (AUTOLINK, URL, EMAIL, BARE_DOMAIN):
@@ -474,7 +480,7 @@ def _items(check: _Check, domain: Domain, items: Any, prefix: str) -> list[ItemV
             verdicts.append(check.food_item(i, item))
         else:
             verdicts.append(check.catalogue_item(i, item, ITEM_KIND[domain]))
-        if isinstance(item, Mapping) and "note" in item:
+        if isinstance(item, MutableMapping) and "note" in item:
             item["note"] = check.prose(item["note"], f"{prefix}[{i}].note")
     return verdicts
 

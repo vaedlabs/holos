@@ -13,6 +13,7 @@ both must pass contracts/crisis_cases.jsonl.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -36,7 +37,7 @@ def _phrase_pattern(phrase: str) -> str:
     return r"\s?".join(re.escape(word) for word in phrase.split())
 
 
-def _compile(phrases) -> re.Pattern:
+def _compile(phrases: Iterable[str]) -> re.Pattern[str]:
     alternatives = "|".join(_phrase_pattern(p) for p in sorted(phrases, key=len, reverse=True))
     return re.compile(rf"(?<!{WORD_CHAR})(?:{alternatives or '(?!x)x'})(?!{WORD_CHAR})")
 

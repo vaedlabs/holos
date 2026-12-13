@@ -213,7 +213,7 @@ def get_guardrails() -> Guardrails:
 
 
 def _check_tags(
-    tags: dict[str, Any], vocab: dict[str, tuple], where: str
+    tags: dict[str, Any], vocab: dict[str, tuple[object, ...]], where: str
 ) -> list[str]:
     problems = []
     for key, value in tags.items():
@@ -227,14 +227,14 @@ def _check_tags(
 def _check_catalogue(catalogue: Catalogue, file: str) -> list[str]:
     problems = []
 
-    ids = Counter(
-        item.id for item in [*catalogue.exercises, *catalogue.practices, *catalogue.conditions]
-    )
+    with_ids: list[CatalogueItem | Condition] = [
+        *catalogue.exercises, *catalogue.practices, *catalogue.conditions]
+    ids = Counter(item.id for item in with_ids)
     problems += [f"{file}: id '{i}' is used {n} times" for i, n in ids.items() if n > 1]
 
     # Every name and alias maps to exactly one item
     owners: dict[str, list[str]] = {}
-    sections = {
+    sections: dict[str, list[CatalogueItem] | list[Condition] | list[Ingredient]] = {
         "exercises": catalogue.exercises,
         "practices": catalogue.practices,
         "conditions": catalogue.conditions,
@@ -271,7 +271,7 @@ def _check_catalogue(catalogue: Catalogue, file: str) -> list[str]:
         problems += _check_tags(item.tags, PRACTICE_TAGS, f"{file}: practices[{item.id}]")
 
     for food in catalogue.ingredients:
-        implies = set(food.diet_conflicts) & IMPLIES_ANIMAL_PRODUCT_CONFLICTS
+        implies = set[str](food.diet_conflicts) & IMPLIES_ANIMAL_PRODUCT_CONFLICTS
         implies |= set(food.allergens) & IMPLIES_ANIMAL_PRODUCT_ALLERGENS
         if implies and DietConflict.ANIMAL_PRODUCT not in food.diet_conflicts:
             problems.append(

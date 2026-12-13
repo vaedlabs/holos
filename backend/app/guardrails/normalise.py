@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections.abc import Iterable
 
 ZERO_WIDTH = re.compile("[​‌‍⁠﻿]")
 WHITESPACE = re.compile(r"\s+")
@@ -44,7 +45,7 @@ _SOLO_WORDS = frozenset({"a", "i"})
 
 
 def join_split_letters(text: str) -> str:
-    def join(match: re.Match) -> str:
+    def join(match: re.Match[str]) -> str:
         run = match.group(0)
         letters = _SEPARATOR_RE.split(run)
         seps = _SEPARATOR_RE.findall(run)
@@ -60,7 +61,7 @@ def join_split_letters(text: str) -> str:
     return _SPLIT_LETTERS.sub(join, text)
 
 
-def _alternation(keys) -> str:
+def _alternation(keys: Iterable[str]) -> str:
     return "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
 
 

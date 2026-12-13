@@ -106,6 +106,13 @@ def test_unknown_catalogue_id_is_malformed():
     assert rule_ids(result) == {MALFORMED_RULE}
 
 
+def test_a_catalogue_id_that_isnt_text_is_malformed():
+    # A list can't be looked up: it was a TypeError out of the gate, not a block (R12)
+    result = gate("physical", physical(["back_squat"], None), KNEE)
+    assert result.malformed
+    assert [v.action for v in result.items] == ["block", "block"]
+
+
 def test_a_practice_id_is_not_an_exercise():
     assert gate("physical", physical("box_breathing"), NONE).malformed
 
