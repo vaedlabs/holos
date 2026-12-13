@@ -56,6 +56,13 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # Without a real key the paid tests skip: a missing secret would be a green run that
+      # tested nothing, so it fails here, naming the secret
+      - name: The dev projects' keys are set
+        run: |
+          for name in OPENAI_API_KEY TAVILY_API_KEY; do
+            test -n "${!name}" || { echo "::error::repository secret $name is not set"; exit 1; }
+          done
       # The evals record in their own job; -n 0: paid runs in one process (R19)
       - run: pytest -m paid tests/paid -n 0
 
@@ -129,6 +136,13 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # Without a real key the paid tests skip: a missing secret would be a green run that
+      # tested nothing, so it fails here, naming the secret
+      - name: The dev projects' keys are set
+        run: |
+          for name in OPENAI_API_KEY TAVILY_API_KEY; do
+            test -n "${!name}" || { echo "::error::repository secret $name is not set"; exit 1; }
+          done
       # Every 4th scenario, from the shard's own; EVALS_ONLY picks them (test_evals.py)
       - name: The shard's scenarios
         run: |
