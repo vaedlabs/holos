@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from typing import Any, ClassVar, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import CursorResult, delete, select
 
 from app.models import MentalFitnessLog, NutritionLog, WorkoutLog
 
@@ -11,7 +11,7 @@ MAX_RECENT = 20  # get_recent_logs returns at most 20 entries (Plan C.10)
 
 
 class _LogRepository(UserScopedRepository):
-    model: ClassVar[type]
+    model: ClassVar[type[WorkoutLog] | type[NutritionLog] | type[MentalFitnessLog]]
     date_column: ClassVar[str]
     fields: ClassVar[set[str]]
 
@@ -48,7 +48,8 @@ class _LogRepository(UserScopedRepository):
         result = await self._session.execute(
             delete(self.model).where(self.model.id == log_id, self.model.user_id == self._user_id)
         )
-        return result.rowcount == 1
+        # A DELETE's result is a CursorResult, typed as a plain Result
+        return cast("CursorResult[Any]", result).rowcount == 1
 
 
 class WorkoutLogRepository(_LogRepository):
