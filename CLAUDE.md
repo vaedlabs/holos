@@ -41,6 +41,7 @@ changes with `git -C docs …`, never into the app repo. Code comments cite the 
 
 ```
 cd backend && conda run -n holos ruff check .
+cd backend && conda run -n holos mypy
 cd backend && conda run -n holos python -m app.contracts.generate --check
 cd backend && conda run -n holos pytest -m "not paid and not load"
 cd frontend && npm audit --omit=dev --audit-level=high && npm run lint && npm run check:theme

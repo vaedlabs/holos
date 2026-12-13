@@ -85,6 +85,9 @@ jobs:
         continue-on-error: true
         run: pip-audit -r requirements-dev.txt --require-hashes --disable-pip
       - run: ruff check .
+      # The app's types (R12): strict on the gate and the model calls (backend/mypy.ini)
+      - name: Type check
+        run: mypy
       # evalkit, the evals' own package beside the backend (P6.1, E086): its lint and tests
       - name: evalkit lint and tests
         working-directory: evalkit
