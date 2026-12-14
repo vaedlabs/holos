@@ -2,23 +2,23 @@
 #   pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements.txt requirements.in
 
 # Web framework and the ASGI server
-fastapi==0.165.1
+fastapi==0.167.0
 # Imported directly (the intake multipart parser, the middleware), not only through fastapi
 starlette==1.10.0
-uvicorn[standard]==0.55.0
+uvicorn[standard]==0.56.0
 
 # Postgres through SQLAlchemy; greenlet runs the async engine
-sqlalchemy==2.1.9
-psycopg[binary]==3.3.9
+sqlalchemy==2.1.10
+psycopg[binary]==3.3.10
 greenlet==3.5.6
 alembic==1.20.1
 
 # Account images on S3-compatible storage (C.8)
-boto3==1.44.18
+boto3==1.44.23
 
 # OpenAI SDK (Responses API, Plan C.9). 3.x is no longer blocked (LangChain is gone);
 # moving to it is its own step: its httpx2 default client changes our test fixtures
-openai==3.63.0
+openai==3.66.0
 
 # Imported directly (the Turnstile client, the OpenAI HTTP client), not only through openai
 httpx==0.29.0
