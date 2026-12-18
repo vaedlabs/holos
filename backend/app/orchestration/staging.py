@@ -22,6 +22,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,7 @@ from app.agents.display import NAMES, item_name
 from app.agents.schemas import (
     WRITE_ARGS,
     AgentResult,
+    LogMealArgs,
     StagedWrite,
     UserProfile,
     WriteKind,
@@ -43,7 +45,7 @@ from app.guardrails import types
 from app.guardrails.gate import UNCHECKED_RULE, gate
 from app.storage.logs import insert_log
 
-DOMAIN: dict[WriteKind, str] = {"workout": "physical", "meal": "nutrition",
+DOMAIN: dict[WriteKind, types.Domain] = {"workout": "physical", "meal": "nutrition",
                                 "practice": "mental"}
 NO_PROFILE = UserProfile(condition_ids=[], allergen_tags=[], diet_tags=[], notes="")
 UNCHECKABLE = "this entry can no longer be checked"
@@ -67,7 +69,7 @@ def refusal(checked: types.GateResult) -> str | None:
 def warnings_of(kind: WriteKind, args: BaseModel, checked: types.GateResult
                 ) -> list[WriteWarning]:
     """Each rule that fired on an item, with what set it off."""
-    names = ([f.name for f in args.foods] if kind == "meal"
+    names = ([f.name for f in args.foods] if isinstance(args, LogMealArgs)
              else [_item_name(args)])
     reasons = {d.rule_id: d.reason for d in checked.decisions}
     out = []
@@ -81,7 +83,8 @@ def warnings_of(kind: WriteKind, args: BaseModel, checked: types.GateResult
     return out
 
 
-def _item_name(args: BaseModel) -> str:
+def _item_name(args: Any) -> str:
+    """A workout's or a practice's arguments: its activity, or its catalogue entry."""
     if getattr(args, "activity", None) or args.catalogue_id in NAMES:
         return item_name(args)
     return str(args.catalogue_id)
@@ -138,7 +141,7 @@ def recheck(write: StagedWrite, profile: UserProfile | None) -> str | None:
     return None
 
 
-def held_entry(kind: WriteKind, payload: dict) -> StagedWrite | None:
+def held_entry(kind: WriteKind, payload: dict[str, Any]) -> StagedWrite | None:
     """A held write as stored ({"args", "warnings"}), or None if it no longer reads
     (an entry held before a schema change can't be checked, so it isn't saved)."""
     try:
@@ -150,7 +153,7 @@ def held_entry(kind: WriteKind, payload: dict) -> StagedWrite | None:
         return None
 
 
-def held_payload(write: StagedWrite) -> dict:
+def held_payload(write: StagedWrite) -> dict[str, Any]:
     return {"args": write.args.model_dump(mode="json"),
             "warnings": [w.model_dump(mode="json") for w in write.warnings],
             "at": write.at.isoformat() if write.at else None,

@@ -7,7 +7,16 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .base import GenerateOptions, LLMResult, Message, ModelTurn, Opened, Progress, ToolSpec
+from .base import (
+    GenerateOptions,
+    LLMResult,
+    Message,
+    ModelTurn,
+    Opened,
+    Progress,
+    ProviderName,
+    ToolSpec,
+)
 
 
 @dataclass(frozen=True)
@@ -48,7 +57,7 @@ class FakeCall:
 class FakeProvider:
     script: list[Step] = field(default_factory=list)
     delay_s: float = 0.0
-    name: str = "fake"
+    name: ProviderName = "fake"
     streams: bool = False  # True: the ResilientProvider applies its silence rules
     request_id: str | None = None  # reported to `opened` when a call starts
     calls: list[FakeCall] = field(default_factory=list)
@@ -80,15 +89,15 @@ class FakeProvider:
             raise AssertionError(f"FakeProvider {self.name!r} has no scripted step left")
         else:
             step = self.script.pop(0)
-        if isinstance(step, Slow):
-            await asyncio.sleep(step.seconds)
-            step = step.step
-        if isinstance(step, Stream):
-            await asyncio.sleep(step.silent)
-            for gap in step.gaps:
-                await asyncio.sleep(gap)
-                if progress is not None:
-                    progress(step.output)
+        while isinstance(step, Slow | Stream):
+            if isinstance(step, Slow):
+                await asyncio.sleep(step.seconds)
+            else:
+                await asyncio.sleep(step.silent)
+                for gap in step.gaps:
+                    await asyncio.sleep(gap)
+                    if progress is not None:
+                        progress(step.output)
             step = step.step
         if isinstance(step, Exception):
             raise step

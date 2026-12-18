@@ -109,7 +109,7 @@ def _usual(meal: str | None, part: str | None) -> time:
         return USUAL[meal]
     if part is not None:
         return PART[part]
-    return USUAL.get(meal, time(12))
+    return USUAL.get(meal or "", time(12))
 
 
 def _in_hours(meal: str, now: datetime) -> bool:

@@ -20,10 +20,11 @@ so the account is gone at once and its images soon after.
 """
 
 import logging
+from typing import Any, cast
 
 from botocore.exceptions import ConnectionError as StoreConnectionError
 from botocore.exceptions import HTTPClientError
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.config.limits import PHOTO_HELD
@@ -77,8 +78,10 @@ async def hold_photo(conn: AsyncConnection | AsyncSession, key: str) -> None:
 async def keep_photo(session: AsyncSession, key: str) -> bool:
     """In the turn's transaction: kept if and only if that commits. False if the job deleted
     it already (its turn took longer than PHOTO_HELD)."""
-    return (await session.execute(text("DELETE FROM deletion_queue WHERE prefix = :p"),
-                                  {"p": key})).rowcount > 0
+    result = await session.execute(text("DELETE FROM deletion_queue WHERE prefix = :p"),
+                                   {"p": key})
+    # A DELETE's result is a CursorResult, typed as a plain Result
+    return cast("CursorResult[Any]", result).rowcount > 0
 
 
 async def delete_queued(engine: AsyncEngine, store: ImageStore, ids: list[int]) -> None:

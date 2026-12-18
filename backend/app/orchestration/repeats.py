@@ -34,7 +34,7 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.agents.display import NAMES
-from app.agents.schemas import ImportLog, RepeatOf, StagedWrite, WriteKind
+from app.agents.schemas import ImportLog, LogMealArgs, RepeatOf, StagedWrite, WriteKind
 from app.agents.tools import RepeatHook, ToolContext
 from app.agents.tools.write import summarise
 from app.config.limits import REPEAT_WINDOW
@@ -81,7 +81,7 @@ def same_entry(new: Logged, old: Logged, tz: ZoneInfo) -> bool:
 def entry_of(write: StagedWrite, at: datetime, log_id: str | None = None,
              this_turn: bool = False) -> Logged:
     args = write.args
-    if write.kind == "meal":
+    if isinstance(args, LogMealArgs):
         names = [f.name for f in args.foods]
         return Logged(write.kind, args.meal, _food_words(names), at,
                       _meal_summary(args.meal, names), log_id, this_turn)
@@ -170,8 +170,8 @@ def _row_entry(kind: WriteKind, row: Any) -> Logged | None:
     match nothing."""
     log_id = str(row.id)
     if kind == "meal":
-        names = [f.get("name") for f in _json_list(row.foods) if isinstance(f, dict)]
-        names = [n for n in names if isinstance(n, str) and n]
+        found = [f.get("name") for f in _json_list(row.foods) if isinstance(f, dict)]
+        names = [n for n in found if isinstance(n, str) and n]
         if not row.meal_type or not names:
             return None
         return Logged(kind, row.meal_type, _food_words(names), row.meal_date,
@@ -191,7 +191,7 @@ def _row_entry(kind: WriteKind, row: Any) -> Logged | None:
                   f"{name}{minutes}"[:300], log_id)
 
 
-def _json_list(text: str | None) -> list:
+def _json_list(text: str | None) -> list[Any]:
     try:
         value = json.loads(text or "[]")
     except ValueError:

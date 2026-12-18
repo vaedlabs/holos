@@ -17,7 +17,7 @@ class ImageRepository(UserScopedRepository):
             )
             .order_by(ConversationMessage.id)
         )
-        return list(rows)
+        return [r for r in rows if r is not None]  # the query keeps only set ones
 
     async def owns(self, key: str) -> bool:
         found = await self._session.scalar(

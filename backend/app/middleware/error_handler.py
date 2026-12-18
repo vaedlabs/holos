@@ -10,7 +10,9 @@ log does.
 """
 
 import logging
+from collections.abc import Sequence
 from http import HTTPStatus
+from typing import Any
 
 from fastapi import Request, status
 from fastapi.encoders import jsonable_encoder
@@ -88,14 +90,15 @@ def register_error_handlers(app) -> None:
             headers=headers)
 
 
-def field_reasons(errors: list[dict]) -> dict[str, str]:
+def field_reasons(errors: Sequence[Any]) -> dict[str, str]:
     """A body field's first error in a few words ("not a valid address"), for the error
     types the forms meet; any other error leaves the field out and the general message
     stands. Live, 25 Nov 2026 (D064): "Some of what was sent isn't valid" named no field,
     and pydantic's own words are long ("The part after the @-sign is a special-use...")."""
     reasons: dict[str, str] = {}
     for error in errors:
-        loc, kind, ctx = error.get("loc") or (), error.get("type"), error.get("ctx") or {}
+        loc: Sequence[Any] = error.get("loc") or ()
+        kind, ctx = error.get("type"), error.get("ctx") or {}
         if len(loc) != 2 or loc[0] != "body" or not isinstance(loc[1], str):
             continue
         if kind == "missing" or (kind == "string_too_short" and ctx.get("min_length") == 1):

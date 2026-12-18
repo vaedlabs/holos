@@ -132,6 +132,7 @@ async def login(
         else (lambda: verify_unknown_user(body.password)))
     if not ok:
         raise ApiError(401, "bad_credentials", "Incorrect email or password.")
+    assert user is not None  # an unknown email never verifies
     await store.unhit(account_key, limits.LOGIN_WINDOW)
     if not user.is_active:
         raise ApiError(403, "inactive", "This account is not active.")

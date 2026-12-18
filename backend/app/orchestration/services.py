@@ -78,6 +78,7 @@ def get_services() -> Services:
         return fake_services(get_state_store())
     from app.providers.openai import OpenAIProvider
 
+    assert settings.openai_api_key is not None  # load_settings requires it outside fake mode
     provider = OpenAIProvider(settings.openai_api_key, http_client=httpx.AsyncClient(timeout=120))
     # No Tavily key: web search is off and the coaches answer without sources
     search = get_web_search(get_state_store()) if settings.tavily_api_key else None

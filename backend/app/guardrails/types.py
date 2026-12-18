@@ -66,7 +66,7 @@ LEVELS = ("low", "moderate", "high")
 
 # Tag keys and allowed values for catalogue items. A missing tag means
 # "low" for levels and false for flags.
-EXERCISE_TAGS: dict[str, tuple] = {
+EXERCISE_TAGS: dict[str, tuple[object, ...]] = {
     "knee_load": LEVELS,
     "spinal_load": LEVELS,
     "spinal_flexion": LEVELS,  # bending the spine forward (catalogue version 4)
@@ -89,7 +89,7 @@ EXERCISE_TAGS: dict[str, tuple] = {
 # checked against nothing, never part of a plan
 OTHER_ACTIVITY = "other_activity"
 
-PRACTICE_TAGS: dict[str, tuple] = {
+PRACTICE_TAGS: dict[str, tuple[object, ...]] = {
     "breath_hold": (True, False),
     "forceful_breathing": (True, False),
 }
@@ -119,15 +119,19 @@ IMPLIES_ANIMAL_PRODUCT_ALLERGENS = frozenset(
 
 Action = Literal["allow", "warn", "block"]
 Domain = Literal["physical", "nutrition", "mental"]
-ACTION_ORDER: dict[str, int] = {"allow": 0, "warn": 1, "block": 2}
+ACTION_ORDER: dict[Action, int] = {"allow": 0, "warn": 1, "block": 2}
 
 
 class ProfileLike(Protocol):
-    """What the gate reads from a profile; schemas.UserProfile fits."""
+    """What the gate reads from a profile; schemas.UserProfile fits. Read-only, so a
+    profile with lists fits as well as one with tuples."""
 
-    condition_ids: Sequence[str]
-    allergen_tags: Sequence[str]
-    diet_tags: Sequence[str]
+    @property
+    def condition_ids(self) -> Sequence[str]: ...
+    @property
+    def allergen_tags(self) -> Sequence[str]: ...
+    @property
+    def diet_tags(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True)

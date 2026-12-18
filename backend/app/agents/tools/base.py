@@ -100,7 +100,8 @@ class ToolContext:
         return self.turn.count() if self.turn is not None else len(self.staged_writes)
 
 
-ToolHandler = Callable[[BaseModel, ToolContext], Awaitable[dict[str, Any]]]
+# Any: each handler takes its own args model, which Tool.run has validated
+ToolHandler = Callable[[Any, ToolContext], Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True)

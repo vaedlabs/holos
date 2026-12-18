@@ -20,6 +20,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.agents.base import AgentRun, Reader, error_code
 from app.agents.clock import now_note, zone
 from app.agents.display import history_text
@@ -41,7 +43,15 @@ from app.config.limits import (
     RESERVE_TOKENS_IN,
     ROUTING_DEADLINE_S,
 )
-from app.config.speeds import LOGGED_NOTE, LOGGED_NOTE_S, READER, READER_S, ROUTER, SUMMARY
+from app.config.speeds import (
+    LOGGED_NOTE,
+    LOGGED_NOTE_S,
+    READER,
+    READER_S,
+    ROUTER,
+    SUMMARY,
+    Speed,
+)
 from app.data.state_store import StateStore
 from app.data.stream_store import RequestEnded
 from app.guardrails.gate import SENTENCE_SPLIT
@@ -112,11 +122,10 @@ class ChatJob:
     said: datetime = field(default_factory=lambda: datetime.now(UTC))
     crisis_recent: bool = False  # read once, at the start (C.16)
     entries: TurnEntries = field(default_factory=TurnEntries)  # all coaches' logs
-    outcome: Outcome | None = None  # for the background writer (C.2 stage 15)
+    outcome: Outcome = field(init=False)  # for the background writer (C.2 stage 15)
 
     def __post_init__(self) -> None:
-        if self.outcome is None:
-            self.outcome = Outcome(self.trace, self.principal.session.id_hash,
+        self.outcome = Outcome(self.trace, self.principal.session.id_hash,
                                    self.principal.user_id)
 
     @property
@@ -180,14 +189,17 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
         turn = history_turn(turn_text(own=own, summary=summary,
                                       results=[results[a] for a in agents]), agents)
         writes = turn_writes([(results[a], untrusted[a]) for a in results])
-        if job.principal.user_id is None:
+        user_id = job.principal.user_id
+        saved: Saved | None
+        if user_id is None:
             hash_ = profile_hash(job.payload.guest_profile)
             saved = guest_writes(writes)
         else:
             hash_ = profile_hash(profile)
+            assert job.sessions is not None  # an account's turn has its database
 
-            async def also(session) -> Saved:
-                return await commit_writes(session, job.principal.user_id, writes, hash_,
+            async def also(session: AsyncSession) -> Saved:
+                return await commit_writes(session, user_id, writes, hash_,
                                            job.admitted.trace_id, at=job.said)
 
             # A photo turned down isn't kept: Holos keeps only meal photos (Part E #71)
@@ -200,6 +212,7 @@ async def _run(job: ChatJob, services: Services, meters: "_Meters") -> None:
             except TurnSaved:
                 await c.error("saved")
                 return
+        assert saved is not None  # save_turn returns what also() saved
         await _writes(job, services, saved, hash_, profile, meters)
         if job.principal.user_id is not None:
             await _save_display(job)
@@ -289,7 +302,7 @@ async def _fail(job: ChatJob, code: str, meters: "_Meters") -> None:
 
 
 async def _coaches(job: ChatJob, services: Services, agents: list[AgentName],
-                   profile: UserProfile | None, history, meters: "_Meters",
+                   profile: UserProfile | None, history: list[HistoryTurn], meters: "_Meters",
                    caveat: str | None
                    ) -> tuple[dict[AgentName, AgentResult], dict[AgentName, bool]]:
     """In parallel; each section goes out as its coach ends (C.2 stage 10). Also, per
@@ -315,7 +328,8 @@ async def _coaches(job: ChatJob, services: Services, agents: list[AgentName],
             now=now_note(zone(job.payload.timezone), job.said),
             deadline=deadline, principal=job.principal.fairness_key,
             meter=meters.get("meal_photo" if photo else agent),
-            images=(job.image,) if photo else (), others=tuple(a for a in agents if a != agent),
+            images=(job.image,) if photo and job.image is not None else (),
+            others=tuple(a for a in agents if a != agent),
             trace=job.trace, crisis_recent=job.crisis_recent,
             read=_reader(job, services, profile, meters)))
         if photo and _not_food(result):
@@ -368,9 +382,10 @@ async def _keep_image(job: ChatJob) -> str | None:
     storage fails the turn is still saved, without the photo (logged). It is down for
     deletion until the turn's own transaction keeps it, so a save that failed, or only
     seemed to, never loses a saved photo or leaves another behind (R22)."""
-    if job.image is None or job.images is None:
-        return None
-    key = image_key(job.principal.user_id)
+    user_id = job.principal.user_id
+    if job.image is None or job.images is None or job.sessions is None or user_id is None:
+        return None  # only an account keeps a photo
+    key = image_key(user_id)
     try:
         async with job.sessions() as session, session.begin():
             await hold_photo(session, key)
@@ -407,8 +422,10 @@ async def _writes(job: ChatJob, services: Services, saved: Saved, hash_: str,
 async def _save_display(job: ChatJob) -> None:
     """What the person saw, for the history, after the last card (C.17 "Cards in
     history"). A failure is only logged: the turn then shows as its text."""
+    user_id = job.principal.user_id
     try:
-        await save_display(job.sessions, job.principal.user_id, job.admitted.trace_id,
+        assert job.sessions is not None and user_id is not None  # only an account's turn
+        await save_display(job.sessions, user_id, job.admitted.trace_id,
                            job.composer.shown)
     except Exception:
         log.warning("display not saved: trace=%s", job.admitted.trace_id, exc_info=True)
@@ -418,8 +435,8 @@ async def _count_activities(job: ChatJob, saved: Saved) -> None:
     """Activities the catalogue doesn't have, counted for the developer's alert (owner,
     Part E #53): after the events, so the person never waits for it, and a failure is
     only logged."""
-    names = [w.args.activity for w, _ in [*saved.committed, *saved.pending]
-             if getattr(w.args, "activity", None)]
+    names = [a for w, _ in [*saved.committed, *saved.pending]
+             if isinstance(a := getattr(w.args, "activity", None), str) and a]
     if not names or job.sessions is None:
         return
     try:
@@ -475,7 +492,7 @@ async def _helplines(job: ChatJob, results: dict[AgentName, AgentResult]) -> Non
         await job.composer.helplines(full=False)
 
 
-def _plan(job: ChatJob, speed, kind: str, meters: "_Meters", within: float | None = None
+def _plan(job: ChatJob, speed: Speed, kind: str, meters: "_Meters", within: float | None = None
           ) -> CallPlan:
     deadline = job.deadline if within is None else min(time.monotonic() + within,
                                                        job.deadline)

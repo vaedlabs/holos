@@ -5,7 +5,7 @@ conversation history (C.8) and a staged write's summary (C.17).
     history_text(reply)       # summary, numbered items with their days, notes
 """
 
-from pydantic import BaseModel
+from typing import Any
 
 from app.agents.schemas import FoodItem, PracticeItem
 from app.config.limits import HISTORY_TURN_CHARS
@@ -22,13 +22,13 @@ def duration(seconds: int, sets: int | None = None) -> str:
     return f"{sets} x {one}" if sets and sets > 1 else one
 
 
-def item_name(item: BaseModel) -> str:
+def item_name(item: Any) -> str:
     """An exercise or practice by its catalogue name; another activity by the person's
     words (Part E #53)."""
     return getattr(item, "activity", None) or NAMES[item.catalogue_id]
 
 
-def item_display(item: BaseModel) -> str:
+def item_display(item: Any) -> str:
     """An item or a write's arguments: exercises and practices by catalogue name."""
     if isinstance(item, FoodItem):
         kcal = f", about {round(item.calories)} kcal" if item.calories else ""
@@ -41,7 +41,7 @@ def item_display(item: BaseModel) -> str:
     return f"{name}: {duration(item.duration_s, item.sets)}" if item.duration_s else name
 
 
-def history_text(reply: BaseModel, limit: int = HISTORY_TURN_CHARS) -> str:
+def history_text(reply: Any, limit: int = HISTORY_TURN_CHARS) -> str:
     """A gated reply as conversation history: the summary, then each item, then the
     notes, so a follow-up ("change Wednesday", "make the second one easier") can see the
     plan, not only its summary."""

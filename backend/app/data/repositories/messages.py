@@ -1,7 +1,9 @@
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import CursorResult, delete, select
 
 from app.models import ConversationMessage
 
@@ -15,7 +17,7 @@ class MessageRepository(UserScopedRepository):
         self,
         role: str,
         content: str,
-        agents: list[str] | None = None,
+        agents: Sequence[str] | None = None,
         image_path: str | None = None,
         client_request_id: uuid.UUID | None = None,
         trace_id: str | None = None,
@@ -50,4 +52,5 @@ class MessageRepository(UserScopedRepository):
         result = await self._session.execute(
             delete(ConversationMessage).where(ConversationMessage.user_id == self._user_id)
         )
-        return result.rowcount
+        # A DELETE's result is a CursorResult, typed as a plain Result
+        return cast("CursorResult[Any]", result).rowcount

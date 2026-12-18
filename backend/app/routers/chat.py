@@ -28,6 +28,7 @@ logs.
 import json
 import logging
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -193,15 +194,19 @@ async def confirm_write(
 
     async def commit(session, payload: dict) -> dict:
         write = confirmed(payload)
+        assert write is not None  # regate turned down one that doesn't read
         if body.replace and write.time_guessed:
             # Only guessed, and the repeat card has no time to pick: the earlier entry's
             # time stands (D064: a correction moved breakfast from 9:34 to 8:00, Part E #73)
+            assert write.repeat_of is not None  # confirmed() checked it
             at = write.repeat_of.at
         else:
             at = body.at or write.at or payload["staged_at"]
         write = write.model_copy(update={"at": at, "time_guessed": False})
         if body.replace:  # gone already (deleted on the logs screen): logged all the same
-            await delete_log(session, user_id, write.kind, int(write.repeat_of.log_id))
+            repeat = write.repeat_of
+            assert repeat is not None and repeat.log_id is not None  # confirmed() checked
+            await delete_log(session, user_id, write.kind, int(repeat.log_id))
         log_id = await insert_log(session, user_id, write, at=at)
         return {"writes": [confirmation(write, str(log_id), "account", at,
                                         zone(body.timezone))]}
@@ -271,7 +276,7 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
     for the models (E085): after the helplines are sent and before `done`, as every turn
     is saved before its `done` (C.5), so a reload after `done` shows it."""
     principal = await resolve_principal(request, store, settings)
-    mode = principal.mode if principal is not None else "guest"
+    mode: Literal["guest", "account"] = principal.mode if principal is not None else "guest"
     checked = False
     if principal is not None:
         try:
@@ -288,9 +293,8 @@ async def _crisis_stream(request: Request, store: StateStore, settings: Settings
     composer = Composer(trace_id, mode, live)
     await composer.accepted(CONTRACT_VERSION)
     await composer.crisis()  # on its way now: nothing below holds the helplines back
-    keep = checked and principal.user_id is not None
-    worker.spawn(_finish_crisis(composer, trace, sessions, payload,
-                                principal.user_id if keep else None), live, None, trace_id)
+    keep = principal.user_id if checked and principal is not None else None
+    worker.spawn(_finish_crisis(composer, trace, sessions, payload, keep), live, None, trace_id)
     record(store.engine, Outcome(trace, principal.session.id_hash if principal else None,
                                  principal.user_id if principal else None, route="crisis",
                                  usage=NO_USAGE.model_dump(mode="json"), success=True))

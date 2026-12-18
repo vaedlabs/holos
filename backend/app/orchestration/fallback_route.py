@@ -12,6 +12,7 @@ and history route the same way.
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -27,11 +28,13 @@ RULES = Path(__file__).with_name("routing_rules.yaml")
 
 
 @lru_cache(maxsize=1)
-def _rules() -> dict:
+def _rules() -> dict[str, Any]:
     data = yaml.safe_load(RULES.read_text(encoding="utf-8"))
     if set(data["coaches"]) != set(AGENT_ORDER):
         raise ValueError(f"routing_rules.yaml names {sorted(data['coaches'])}, not the coaches")
-    words = lambda items: [_text(w) for w in items]  # noqa: E731
+    def words(items: list[str]) -> list[str]:
+        return [_text(w) for w in items]
+
     return {
         "coaches": {c: (words(d["words"]), words(d.get("weak", [])))
                     for c, d in data["coaches"].items()},
@@ -74,7 +77,8 @@ def _without_context(text: str) -> str:
 
 def _reply(kind: str, message: str) -> str:
     replies = _rules()["replies"][kind]
-    return replies["hindi"] if language(message) == "hindi" else replies["english"]
+    reply: str = replies["hindi"] if language(message) == "hindi" else replies["english"]
+    return reply
 
 
 def rules_route(message: str, history: list[HistoryTurn] | None = None) -> RouteDecision:

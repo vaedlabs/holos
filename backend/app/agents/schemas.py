@@ -16,10 +16,11 @@ enforces it when the reply is parsed.
 
 import copy
 import operator
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from functools import reduce
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -40,11 +41,11 @@ CONTRACT_VERSION = 1
 _catalogue = get_guardrails().catalogue
 
 # Enums built from catalogue.yaml, so the model can only return known IDs
-ExerciseId = StrEnum("ExerciseId", {i: i for i in _catalogue.exercise_ids})
+ExerciseId = StrEnum("ExerciseId", {i: i for i in _catalogue.exercise_ids})  # type: ignore[misc]  # members from the catalogue
 # A log may also name an activity the catalogue doesn't have; a plan never (Part E #53)
-LoggedExerciseId = StrEnum("LoggedExerciseId",
-                           {i: i for i in [*_catalogue.exercise_ids, OTHER_ACTIVITY]})
-PracticeId = StrEnum("PracticeId", {i: i for i in _catalogue.practice_ids})
+LoggedExerciseId = StrEnum(  # type: ignore[misc]  # members from the catalogue
+    "LoggedExerciseId", {i: i for i in [*_catalogue.exercise_ids, OTHER_ACTIVITY]})
+PracticeId = StrEnum("PracticeId", {i: i for i in _catalogue.practice_ids})  # type: ignore[misc]  # members from the catalogue
 
 ReplyKind = Literal["plan", "answer", "log_ack", "clarify"]
 AgentName = Literal["physical", "nutrition", "mental"]
@@ -161,8 +162,8 @@ class LoggedFood(FoodItem):
         """Protein, carbs and fat can't hold more energy than the food. Less is fine:
         alcohol has energy of its own (live, two pints of lager: 430 kcal stated, 160
         from the macros); 30 of 32 live foods were within 10% (Part D, P4.8)."""
-        amounts = (self.calories, self.protein_g, self.carbs_g, self.fat_g)
-        if any(a is None for a in amounts):
+        if (self.calories is None or self.protein_g is None or self.carbs_g is None
+                or self.fat_g is None):
             return self
         energy = 4 * self.protein_g + 4 * self.carbs_g + 9 * self.fat_g
         if energy > self.calories * ENERGY_SLACK + ENERGY_FLOOR_KCAL:
@@ -208,9 +209,9 @@ class _ReplyBase(_LLMModel):
         # The content decides, so a reply isn't failed and retried over its label (live,
         # 3 in 378 coach replies, Part D): items make it a plan, a plan without items is
         # an answer, and only a clarify asks a follow-up question
-        if self.items and self.kind != "plan":  # type: ignore[attr-defined]
+        if self.items and self.kind != "plan":  # type: ignore[attr-defined]  # each reply model's own
             self.kind = "plan"
-        elif not self.items and self.kind == "plan":  # type: ignore[attr-defined]
+        elif not self.items and self.kind == "plan":  # type: ignore[attr-defined]  # each reply model's own
             self.kind = "answer"
         if self.kind != "clarify":
             self.follow_up = None
@@ -384,7 +385,7 @@ class LogWorkoutArgs(_LogArgs):
         if self.catalogue_id == OTHER_ACTIVITY:
             if not (self.activity or "").strip():
                 raise ValueError(f"{OTHER_ACTIVITY} needs the activity's name")
-            self.activity = self.activity.strip()
+            self.activity = (self.activity or "").strip()
         else:
             self.activity = None
         return self
@@ -442,7 +443,7 @@ class UserProfile(_Model):
     notes: str = Field(max_length=1000)
 
 
-def _unique(agents: list[str] | None) -> None:
+def _unique(agents: Sequence[str] | None) -> None:
     if agents is not None and len(set(agents)) != len(agents):
         raise ValueError("agents must not repeat")
 
@@ -882,10 +883,14 @@ EVENT_MODELS = {name: _event(name, data) for name, data in EVENT_DATA.items()}
 
 
 # One line of a stream: {"event": name, "data": {...}}
-StreamEvent = Annotated[
-    reduce(operator.or_, EVENT_MODELS.values()), Field(discriminator="event")
-]
-STREAM_EVENT = TypeAdapter(StreamEvent)
+# Built from EVENT_DATA at import: to mypy, any event
+if TYPE_CHECKING:
+    StreamEvent = Any
+else:
+    StreamEvent = Annotated[
+        reduce(operator.or_, EVENT_MODELS.values()), Field(discriminator="event")
+    ]
+STREAM_EVENT: TypeAdapter[Any] = TypeAdapter(StreamEvent)
 
 
 # --- History (C.5 History, C.21, Part E #61) ---
@@ -915,9 +920,14 @@ def _shown(name: str, data: type[_Model]) -> type[_Model]:
     )
 
 
-ShownEvent = Annotated[
-    reduce(operator.or_, (_shown(n, d) for n, d in SHOWN.items())), Field(discriminator="event")
-]
+# Built from SHOWN at import: to mypy, any shown event
+if TYPE_CHECKING:
+    ShownEvent = Any
+else:
+    ShownEvent = Annotated[
+        reduce(operator.or_, (_shown(n, d) for n, d in SHOWN.items())),
+        Field(discriminator="event"),
+    ]
 DISPLAY = TypeAdapter(list[ShownEvent])
 
 

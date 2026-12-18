@@ -58,7 +58,9 @@ async def check_saved_profile(
 async def check_notes(body: ProfileNotes, principal: Principal = Depends(get_principal)
                       ) -> dict:
     empty = UserProfile(condition_ids=[], allergen_tags=[], diet_tags=[], notes=body.notes)
-    return _view(with_note_terms(empty), [])  # free notes never carry the caveat (#42)
+    profile = with_note_terms(empty)
+    assert profile is not None  # a profile in, a profile out
+    return _view(profile, [])  # free notes never carry the caveat (#42)
 
 
 def _view(profile: UserProfile, unchecked: list[str]) -> dict:

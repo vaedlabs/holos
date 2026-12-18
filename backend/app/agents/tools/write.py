@@ -55,8 +55,8 @@ def _amounts(meal: LogMealArgs) -> str:
     t = meal.totals()
     complete = {n: all(getattr(f, n) is not None for f in meal.foods)
                 for n in ("calories", "protein_g", "carbs_g", "fat_g")}
-    parts = [f"{round(t['calories'])} kcal"] if complete["calories"] else []
-    macros = [f"{label} {round(t[n])} g" for n, label in
+    parts = [f"{round(t['calories'] or 0)} kcal"] if complete["calories"] else []
+    macros = [f"{label} {round(t[n] or 0)} g" for n, label in
               (("protein_g", "protein"), ("carbs_g", "carbs"), ("fat_g", "fat")) if complete[n]]
     if macros:
         parts.append(", ".join(macros))
@@ -106,7 +106,10 @@ def _refused(code: str, reason: str) -> dict[str, Any]:
     return {"status": "refused", "code": code, "reason": reason}
 
 
-def _named_exercise(args: BaseModel) -> BaseModel:
+WriteArgs = LogWorkoutArgs | LogMealArgs | LogPracticeArgs
+
+
+def _named_exercise(args: WriteArgs) -> WriteArgs:
     """An other_activity named after one catalogue exercise is that exercise, so it is
     checked against the profile like one (Part E #59: "Barbell back squats" went in as
     "Other activity", unchecked, for a knee injury)."""
@@ -123,7 +126,7 @@ def _named_exercise(args: BaseModel) -> BaseModel:
         return args
 
 
-async def _stage(kind: WriteKind, args: BaseModel, ctx: ToolContext) -> dict[str, Any]:
+async def _stage(kind: WriteKind, args: WriteArgs, ctx: ToolContext) -> dict[str, Any]:
     if ctx.writes == "off":
         return _refused("writes_off", WRITES_OFF)
     if ctx.entries_in_turn() >= ENTRIES_PER_TURN:
@@ -138,8 +141,8 @@ async def _stage(kind: WriteKind, args: BaseModel, ctx: ToolContext) -> dict[str
     ctx.decisions.extend(gate.decisions)
     if not gate.allowed:
         return _refused("not_allowed", gate.reason or "Not allowed for your profile")
-    args = gate.args or args
-    write = StagedWrite(kind=kind, args=args, warnings=list(gate.warnings),
+    gated = gate.args or args  # the gate may clean a note
+    write = StagedWrite(kind=kind, args=gated, warnings=list(gate.warnings),
                         at=None if when.at == said else when.at, time_guessed=when.guessed)
     if (repeat := await ctx.find_repeat(write, ctx)) is not None:
         write = write.model_copy(update={"repeat_of": repeat})
@@ -147,18 +150,18 @@ async def _stage(kind: WriteKind, args: BaseModel, ctx: ToolContext) -> dict[str
     if repeat is not None:  # unmentioned: the card asks (C.17, Part E #67)
         earlier = "earlier in this answer" if repeat.this_turn else when_text(
             repeat.at, ctx.tz, said)
-        return {"status": "held", "code": "repeat", "summary": summarise(kind, args),
+        return {"status": "held", "code": "repeat", "summary": summarise(kind, gated),
                 "next": REPEAT.format(f"{repeat.summary}, {earlier}")
                 + (REPEAT_SAVED if repeat.log_id else REPEAT_THIS_TURN)}
     if write.conflicts:  # something they already had conflicts: they confirm (Part E #45)
-        return {"status": "held", "summary": summarise(kind, args),
+        return {"status": "held", "summary": summarise(kind, gated),
                 "warnings": [f"{w.item}: {w.reason}" for w in write.conflicts], "next": HELD}
     if write.time_guessed:
-        return {"status": "held", "summary": summarise(kind, args),
+        return {"status": "held", "summary": summarise(kind, gated),
                 "next": HELD_TIME.format(when_text(when.at, ctx.tz, said))}
     if ctx.untrusted:  # a web search came first: the person confirms it (C.17)
-        return {"status": "held", "summary": summarise(kind, args), "next": HELD}
-    return {"status": "staged", "summary": summarise(kind, args)}
+        return {"status": "held", "summary": summarise(kind, gated), "next": HELD}
+    return {"status": "staged", "summary": summarise(kind, gated)}
 
 
 async def log_workout(args: LogWorkoutArgs, ctx: ToolContext) -> dict[str, Any]:

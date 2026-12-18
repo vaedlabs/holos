@@ -93,7 +93,7 @@ class CircuitBreaker:
     opened_at: float = 0.0
     account: bool = False  # opened because the provider refused our account
     trial_in_flight: bool = False
-    calls: deque = field(default_factory=deque)  # (time, bad) within the window
+    calls: deque[tuple[float, bool]] = field(default_factory=deque)  # within the window
 
     def allow(self) -> bool:
         now = self.clock()
@@ -310,7 +310,7 @@ class ResilientProvider:
     def _left(self, plan: CallPlan) -> float:
         return plan.deadline - self._clock()
 
-    async def _route(self, route: Route, plan: CallPlan, call: dict,
+    async def _route(self, route: Route, plan: CallPlan, call: dict[str, Any],
                      fallback: bool) -> LLMResult:
         breaker = self._breakers[route.provider.name]
         for attempt in range(MAX_RETRIES + 1):
@@ -319,7 +319,7 @@ class ResilientProvider:
                 # Left open by an account failure: the person is told the service is down
                 kind = AccountFailure if breaker.account else Unavailable
                 exc = kind("circuit open", route.provider.name, cause="circuit_open")
-                plan.trace.end(self._record(plan, route, role), exc)
+                _trace(plan).end(self._record(plan, route, role), exc)
                 raise exc
             try:
                 return await self._attempt(route, plan, call, breaker, role)
@@ -332,7 +332,8 @@ class ResilientProvider:
                 await self._sleep(wait)
         raise AssertionError("unreachable")
 
-    async def _attempt(self, route, plan, call, breaker, role: Role) -> LLMResult:
+    async def _attempt(self, route: Route, plan: CallPlan, call: dict[str, Any],
+                       breaker: CircuitBreaker, role: Role) -> LLMResult:
         """One try, with its backup call if it runs slow; records it on the breaker."""
         name = route.provider.name
         record = self._record(plan, route, role)
@@ -346,9 +347,9 @@ class ResilientProvider:
                 raise
         except BaseException as exc:
             breaker.end_trial()  # no call was made
-            plan.trace.end(record, exc)
+            _trace(plan).end(record, exc)
             raise
-        record.queued_ms = plan.trace.ms() - record.began_ms
+        record.queued_ms = _trace(plan).ms() - record.began_ms
         started = self._clock()
         streaming = _streams(route)
         try:
@@ -374,7 +375,8 @@ class ResilientProvider:
             breaker.record_success()
         return result
 
-    async def _race(self, route, plan, call, hold, breaker, record: Attempt) -> LLMResult:
+    async def _race(self, route: Route, plan: CallPlan, call: dict[str, Any], hold: Any | None,
+                    breaker: CircuitBreaker, record: Attempt) -> LLMResult:
         race = _Race()
         self._backups.note_call()
         streaming = _streams(route)
@@ -396,7 +398,7 @@ class ResilientProvider:
                 if isinstance(backup, asyncio.Task):
                     tasks.append(backup)
                 else:
-                    plan.trace.step("backup_skipped", outcome=backup, detail=plan.kind)
+                    _trace(plan).step("backup_skipped", outcome=backup, detail=plan.kind)
             pending = set(tasks)
             while pending:
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
@@ -404,13 +406,16 @@ class ResilientProvider:
                     if task.exception() is None:
                         race.usage = task.result().usage
                         return task.result()
-            raise tasks[0].exception()  # all failed: the first call's error is reported
+            error = tasks[0].exception()  # all failed: the first call's error is reported
+            assert error is not None
+            raise error
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _backup(self, route, plan, call, race) -> asyncio.Task | str:
+    async def _backup(self, route: Route, plan: CallPlan, call: dict[str, Any],
+                      race: _Race) -> asyncio.Task[LLMResult] | str:
         """The backup call's task, or why there is none."""
         name = route.provider.name
         if self._left(plan) < plan.speed.p50:
@@ -430,24 +435,24 @@ class ResilientProvider:
                                              _Watch(self._clock()),
                                              self._record(plan, route, "backup")))
 
-    async def _one(self, route, plan, call, hold, race, watch: _Watch,
-                   record: Attempt) -> LLMResult:
+    async def _one(self, route: Route, plan: CallPlan, call: dict[str, Any], hold: Any | None,
+                   race: _Race, watch: _Watch, record: Attempt) -> LLMResult:
         """One provider call in a slot already taken: frees the slot, settles, and ends
         its record on the trace."""
         try:
             result = await self._call(route, plan, call, hold, race, watch, record)
         except BaseException as exc:
-            plan.trace.end(record, exc)
+            _trace(plan).end(record, exc)
             raise
-        plan.trace.end(record, tokens=(result.usage.tokens_in, result.usage.tokens_out),
+        _trace(plan).end(record, tokens=(result.usage.tokens_in, result.usage.tokens_out),
                        request_id=result.request_id)
         return result
 
-    async def _call(self, route, plan, call, hold, race, watch: _Watch,
-                    record: Attempt) -> LLMResult:
+    async def _call(self, route: Route, plan: CallPlan, call: dict[str, Any], hold: Any | None,
+                    race: _Race, watch: _Watch, record: Attempt) -> LLMResult:
         name = route.provider.name
         started = watch.started = self._clock()
-        record.sent_ms = plan.trace.ms()
+        record.sent_ms = _trace(plan).ms()
         streaming = _streams(route)
         options = route.options
         outcome = "keep"  # timed out, cancelled or unparsable: usage unknown
@@ -469,9 +474,9 @@ class ResilientProvider:
                     request = route.provider.generate(
                         call["messages"], options=options, system=call["system"],
                         tools=call["tools"], schema=call["schema"],
-                        progress=self._progress(watch, record, plan.trace) if streaming
+                        progress=self._progress(watch, record, _trace(plan)) if streaming
                         else None,
-                        opened=self._opened(record, plan.trace))
+                        opened=self._opened(record, _trace(plan)))
                     result = await (self._watched(request, watch, name) if streaming
                                     else request)
             except TimeoutError:
@@ -521,7 +526,7 @@ class ResilientProvider:
 
     @staticmethod
     def _record(plan: CallPlan, route: Route, role: Role) -> Attempt:
-        return plan.trace.attempt(plan.kind, route.provider.name, route.options.model, role)
+        return _trace(plan).attempt(plan.kind, route.provider.name, route.options.model, role)
 
     async def _watched(self, request: Awaitable[LLMResult], watch: _Watch,
                        name: str) -> LLMResult:
@@ -529,7 +534,7 @@ class ResilientProvider:
         task = asyncio.ensure_future(request)
         try:
             while True:
-                if watch.first_output is None:
+                if watch.last_output is None:  # set with first_output
                     silent_until = watch.started + self._stall_first_s
                 else:
                     silent_until = watch.last_output + self._stall_gap_s
@@ -566,9 +571,10 @@ class ResilientProvider:
     async def _account(self, plan: CallPlan, hold: Any | None, options: GenerateOptions,
                        outcome: str, usage: Usage | None) -> None:
         """A call's hold, settled at its usage, kept at its maximum or released."""
-        if outcome == "settle" and plan.meter is not None and hold is not None:
+        if (outcome == "settle" and usage is not None and plan.meter is not None
+                and hold is not None):
             await plan.meter.settle(hold, options, usage)
-        elif outcome == "keep":
+        elif outcome in ("keep", "settle"):  # settled without a usage: spent at the maximum
             await self._keep(plan, hold)
         elif outcome == "release":
             await self._release(plan, hold)
@@ -576,8 +582,13 @@ class ResilientProvider:
     def _delay(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None:
             return retry_after
-        backoff = BASE_DELAY_S * 2**attempt
+        backoff = BASE_DELAY_S * 2.0**attempt  # int ** int is typed Any (a negative power)
         return min(backoff * (0.5 + self._jitter() / 2), MAX_DELAY_S)
+
+
+def _trace(plan: CallPlan) -> Trace:
+    assert plan.trace is not None  # generate() gives every plan its trace
+    return plan.trace
 
 
 def _streams(route: Route) -> bool:

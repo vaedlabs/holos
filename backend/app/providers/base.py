@@ -202,8 +202,9 @@ def parse_reply(text: str | None, schema: type[BaseModel], provider: str) -> Bas
     try:
         return schema.model_validate_json(text)
     except ValidationError as exc:
-        error = exc
-    too_long = [e for e in error.errors() if e["type"] == "string_too_long"]
+        invalid = exc
+    error: Exception = invalid
+    too_long = [e for e in invalid.errors() if e["type"] == "string_too_long"]
     try:
         data = json.loads(text)
         for e in too_long:
@@ -231,7 +232,7 @@ def trim(text: str, limit: int) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def _replace(data: Any, loc: tuple, value: Any) -> None:
+def _replace(data: Any, loc: tuple[int | str, ...], value: Any) -> None:
     for key in loc[:-1]:
         data = data[key]
     data[loc[-1]] = value

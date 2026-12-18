@@ -53,6 +53,7 @@ async def load_context(principal: Principal, payload: ChatPayload, sessions: Ses
         # Only the signed exchanges the browser left unchanged (Part E #63)
         history, chain = verified(list(payload.guest_history or []))
         return TurnContext(with_note_terms(payload.guest_profile), history, chain=chain)
+    assert sessions is not None  # an account has its database
     async with sessions() as session:
         resolved = await _resolved(session, principal.user_id)
         rows = await MessageRepository(session, principal.user_id).recent(HISTORY_TURNS)
@@ -105,11 +106,13 @@ async def save_turn[T](principal: Principal, sessions: Sessions,
     (Part E #51); the coach reads it on the turn ("[10:00 am · already answered]"). Else
     the database's now, seconds later. TurnSaved: the key is taken, and nothing of this
     turn is kept, its writes and photo included."""
+    user_id = principal.user_id
+    assert user_id is not None  # only an account's turn is saved here
     try:
         async with sessions() as session, session.begin():
             if image_key is not None and not await keep_photo(session, image_key):
                 image_key = None  # deleted by the job: never a link to a photo that isn't there
-            messages = MessageRepository(session, principal.user_id)
+            messages = MessageRepository(session, user_id)
             await messages.add("user", message, image_path=image_key,
                                client_request_id=client_request_id, created_at=said)
             await messages.add("assistant", turn.content, agents=turn.agents,

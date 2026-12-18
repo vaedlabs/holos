@@ -701,3 +701,12 @@ async def test_after_its_cooldown_a_good_trial_closes_an_account_breaker(caplog)
     breaker.record_success()
     assert (breaker.state, breaker.account) == ("closed", False)
     assert breaker.retry_after() is None
+
+
+async def test_the_fake_runs_a_slow_step_inside_a_streamed_one():
+    # Slow inside Stream came out as the Slow itself, not its result (R12)
+    events = []
+    fake = FakeProvider([Stream((0.0,), Slow(0.0, OK))])
+    result = await fake.generate([], options=GenerateOptions(model="m", max_output_tokens=100),
+                                 progress=events.append)
+    assert result.parsed == OK.parsed and events == [True]

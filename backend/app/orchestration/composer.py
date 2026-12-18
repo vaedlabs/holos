@@ -21,7 +21,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from app.agents.base import decisions_of
@@ -119,7 +119,7 @@ class Composer:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Progress the trace reported, waiting to go out ahead of whatever is sent next
     _queued: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
-    _flush: asyncio.Task | None = None
+    _flush: asyncio.Task[None] | None = None
     # What the person was shown, for the history (C.5 History, Part E #61)
     _shown: list[dict[str, Any]] = field(default_factory=list)
 
@@ -143,6 +143,7 @@ class Composer:
         if step.name not in ("tool_call", "gate", "retry") or self._ended:
             return
         agent = step.agent if step.agent in AGENTS else None
+        detail: str | None
         if step.name == "tool_call":
             status = _tool_status(step.outcome)
             detail = step.detail + ("" if status in ("ok", "staged") else f" {status}")
@@ -381,7 +382,7 @@ def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
 def _call_agent(call: str) -> AgentName | None:
     if call == "meal_photo":
         return "nutrition"
-    return call if call in AGENTS else None  # type: ignore[return-value]
+    return cast(AgentName, call) if call in AGENTS else None  # in AGENTS: a coach's name
 
 
 def _tool_status(outcome: str) -> str:
@@ -395,7 +396,7 @@ def _tool_status(outcome: str) -> str:
 
 
 def turn_text(*, own: Gated | None = None, summary: Gated | None = None,
-              results: list[AgentResult] = ()) -> str:
+              results: Sequence[AgentResult] = ()) -> str:
     """What the person saw, for the next turn's history: Holos's own reply, or the
     summary and each coach's plan (summary, items with their days, notes)."""
     if own is not None:
@@ -412,7 +413,7 @@ def history_turn(content: str, agents: list[AgentName]) -> HistoryTurn:
                        ts=datetime.now(UTC))
 
 
-async def cancel_quietly(task: asyncio.Task | None) -> None:
+async def cancel_quietly(task: asyncio.Task[Any] | None) -> None:
     if task is not None:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

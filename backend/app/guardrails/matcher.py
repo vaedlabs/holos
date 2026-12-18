@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Literal
 
-from .loader import Catalogue, get_guardrails
+from .loader import Catalogue, CatalogueItem, Ingredient, get_guardrails
 from .normalise import fold_for_matching
 from .types import EXERCISE_TAGS, PRACTICE_TAGS
 
@@ -163,7 +163,8 @@ class Mention:
     negated: bool
 
 
-def _with_defaults(tags: dict[str, Any], vocab: dict[str, tuple]) -> dict[str, Any]:
+def _with_defaults(tags: dict[str, Any], vocab: dict[str, tuple[object, ...]]
+                   ) -> dict[str, Any]:
     """A missing tag means "low" for levels and false for flags."""
     return {key: tags.get(key, "low" if "low" in values else False)
             for key, values in vocab.items()}
@@ -293,7 +294,7 @@ def _share_once(folded: str, found: list[tuple[int, int, bool, bool]],
             negated[k] = True
 
 
-def _is_greeting(folded: str, match: re.Match) -> bool:
+def _is_greeting(folded: str, match: re.Match[str]) -> bool:
     if match.group(0) != GREETING_TERM:  # "good mornings", "barbell good morning"
         return False
     after = folded[match.end():]
@@ -324,7 +325,7 @@ class Matcher:
             for food in catalogue.ingredients
         ]
         terms: dict[str, Entry] = {}
-        named = [
+        named: list[tuple[CatalogueItem | Ingredient, Entry]] = [
             *((item, self.exercises[item.id]) for item in catalogue.exercises),
             *((item, self.practices[item.id]) for item in catalogue.practices),
             *zip(catalogue.ingredients, ingredients, strict=True),
@@ -358,9 +359,9 @@ class Matcher:
                        or _negated_after(after) or noun_after)
             matches.append(match)
             found.append((match.start(), match.end(), negated, noun_after))
-        negated = _share_in_lists(folded, found)
+        negations = _share_in_lists(folded, found)
         return [Mention(m.group(1), self.terms[m.group(1)], m.start(), m.end(), n)
-                for m, n in zip(matches, negated, strict=True)
+                for m, n in zip(matches, negations, strict=True)
                 if not _is_greeting(folded, m)]
 
     def entry(self, key: str) -> Entry | None:

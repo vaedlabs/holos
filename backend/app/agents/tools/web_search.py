@@ -102,7 +102,7 @@ class WebSearch:
         except Exception:  # timeout or provider error: the credit is used (C.13)
             return None
         finally:
-            if reservation is not None:
+            if reservation is not None and self._store is not None:
                 await self._store.settle(reservation, Decimal("0"), credits=1)
         return _parse(raw)
 

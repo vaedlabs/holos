@@ -13,6 +13,10 @@ a server can answer turns for hours. The browser tests' messages pick the script
     anything else            Holos's own short greeting
 """
 
+from typing import Any
+
+from pydantic import BaseModel
+
 from app.agents.schemas import (
     ExerciseItem,
     MentalReply,
@@ -43,7 +47,7 @@ RESULTS = [{"title": "Protein in dal", "url": "https://example.org/dal",
 class FakeSearchClient:
     """Tavily's `search`, answered with one fixed result and no network."""
 
-    async def search(self, query: str, **kwargs) -> dict:
+    async def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
         return {"results": RESULTS}
 
 
@@ -53,7 +57,8 @@ def _message(call: FakeCall) -> str:
     return said[-1].lower() if said else ""
 
 
-def _result(parsed=None, text=None, tool_calls=()) -> LLMResult:
+def _result(parsed: BaseModel | None = None, text: str | None = None,
+            tool_calls: tuple[ToolCall, ...] = ()) -> LLMResult:
     return LLMResult(provider="fake", model="fake-model", parsed=parsed, usage=USAGE,
                      text=text if text is not None or parsed is None else parsed.model_dump_json(),
                      tool_calls=tool_calls)
