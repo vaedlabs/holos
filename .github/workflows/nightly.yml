@@ -1,8 +1,10 @@
 name: Nightly
 
 # What push CI can't run: the real model and search calls, and the load test at its strict
-# limit (P6.5). By hand until three runs in a row are green; then a schedule
+# limit (P6.5). Every night at 03:00 IST (GitHub's cron is UTC), or by hand
 on:
+  schedule:
+    - cron: '30 21 * * *'
   workflow_dispatch:
 
 # Two runs never overlap: each spends on the dev projects, and the load test measures timing
