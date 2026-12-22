@@ -19,7 +19,6 @@ from app.agents.mental import MentalAgent
 from app.agents.nutrition import NutritionAgent
 from app.agents.physical import PhysicalAgent
 from app.config.speeds import Speed
-from app.data import stream_store
 from app.orchestration import composer, coordinator, router, stream, worker
 from app.orchestration.principal import csrf_token
 from app.orchestration.router import Router
@@ -50,7 +49,8 @@ TIMES = {
                   "LOGGED_NOTE_S", "READER_S"),
     worker: ("HEARTBEAT_S",),
     composer: ("STILL_WORKING_S",),
-    stream_store: ("DEAD_AFTER_S",),
+    # Not DEAD_AFTER_S: scaled to 0.4 s, a stalled CI runner made a live worker look dead,
+    # and the same request sent twice ended it as interrupted (seed 131). No worker dies here
     stream: ("PING_S",),
     resilient_module: ("TIMEOUT_OVERSHOOT_S", "BASE_DELAY_S", "MAX_DELAY_S"),
     router: ("TIMEOUT_OVERSHOOT_S",),
