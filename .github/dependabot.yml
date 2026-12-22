@@ -27,6 +27,10 @@ updates:
     ignore:
       - dependency-name: eslint
         update-types: ["version-update:semver-major"]
+      # eslint-config-next 16.5 pulls typescript-eslint 8.76, which refuses typescript 7 (npm ci
+      # fails with ERESOLVE); lift this once typescript-eslint accepts it
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
