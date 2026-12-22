@@ -6,7 +6,6 @@ never on push.
 
 import os
 
-import httpx
 import pytest
 from dotenv import load_dotenv
 
@@ -37,8 +36,8 @@ ASKS = {
 
 
 @pytest.mark.parametrize("agent", list(REPLY_MODELS))
-async def test_openai_live_reply(agent):
-    provider = OpenAIProvider(_key("OPENAI_API_KEY"), http_client=httpx.AsyncClient(timeout=60))
+async def test_openai_live_reply(agent, http_client):
+    provider = OpenAIProvider(_key("OPENAI_API_KEY"), http_client=http_client(60))
     result = await provider.generate(
         [Turn("user", ASKS[agent])],
         options=GenerateOptions(model="gpt-6-luna", max_output_tokens=REPLY_TOKEN_CAP[agent]
