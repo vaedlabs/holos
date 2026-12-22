@@ -17,7 +17,7 @@ ruff==0.17.8
 
 # Type checking (R12); types-PyYAML: PyYAML ships no types of its own
 mypy==2.5.0
-types-PyYAML==6.0.12.20261206
+types-PyYAML==6.0.12.20261217
 
 # Compiles the locks; CI recompiles to check they match their inputs
 pip-tools==7.7.0
