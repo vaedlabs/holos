@@ -12,7 +12,6 @@ import asyncio
 import os
 import time
 
-import httpx
 import pytest
 from dotenv import load_dotenv
 
@@ -44,10 +43,17 @@ def _key() -> str:
     return key
 
 
-async def test_router_on_held_out_conversations():
+# Calls cut off at the 5 s deadline leave a connection that httpx/httpcore drop without closing
+# (asyncio tasks all end: checked); the GC closes it, and pytest reports that as an unraisable
+# ResourceWarning, which `filterwarnings = error` turns into a failure. Only transports and
+# sockets are ignored
+@pytest.mark.filterwarnings(
+    "ignore:Exception ignored in.*(_SelectorTransport|socket)"
+    ":pytest.PytestUnraisableExceptionWarning")
+async def test_router_on_held_out_conversations(http_client):
     options = GenerateOptions(model="gpt-6-luna", max_output_tokens=300, timeout_s=5)
     llm = ResilientProvider(
-        Route(OpenAIProvider(_key(), http_client=httpx.AsyncClient(timeout=30)), options),
+        Route(OpenAIProvider(_key(), http_client=http_client(30)), options),
         None, Breakers(), scheduler=FairScheduler())
     router = Router(llm)
     convos = conversations(HERE / "conversations_blind.jsonl")

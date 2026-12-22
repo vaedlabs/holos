@@ -13,7 +13,6 @@ import asyncio
 import os
 import time
 
-import httpx
 import pytest
 from dotenv import load_dotenv
 
@@ -41,8 +40,8 @@ def _key() -> str:
     return key
 
 
-async def test_coaches_on_held_out_conversations():
-    provider = OpenAIProvider(_key(), http_client=httpx.AsyncClient(timeout=120))
+async def test_coaches_on_held_out_conversations(http_client):
+    provider = OpenAIProvider(_key(), http_client=http_client(120))
     breakers, scheduler = Breakers(), FairScheduler()
     agents = {d: c(ResilientProvider(Route(provider, c.options()), None, breakers,
                                      scheduler=scheduler)) for d, c in CLASSES.items()}
