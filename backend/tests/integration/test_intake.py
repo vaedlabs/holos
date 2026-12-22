@@ -384,11 +384,17 @@ async def test_parts_may_come_in_any_order():
     assert result.body["payload"] == PAYLOAD
 
 
-async def test_a_preamble_before_the_first_boundary_is_400():
-    # RFC 2046 allows a preamble, browsers never send one, python-multipart refuses it
+async def test_a_preamble_before_the_first_boundary_is_ignored():
+    # RFC 2046 allows a preamble and python-multipart skips it since 0.0.37; browsers never
+    # send one, and its bytes still count toward the body cap (E020)
     result = await post(b"This is a preamble.\r\n" + form())
+    assert result.status == 200
+    assert result.body["payload"] == PAYLOAD
+
+
+async def test_a_preamble_that_never_reaches_a_boundary_is_400():
+    result = await post(b"This is a preamble and nothing else.\r\n")
     assert result.status == 400
-    assert result.body["message"] == "Malformed form data: Invalid multipart data."
 
 
 async def test_an_image_sent_without_a_filename_is_400():
