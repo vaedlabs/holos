@@ -20,7 +20,7 @@ from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
 from app.models.user import User
 from app.orchestration.principal import SAFE_METHODS, Principal, check_csrf, resolve_principal
-from app.orchestration.sessions import TURNSTILE_TIMEOUT_S, Turnstile
+from app.orchestration.sessions import Turnstile
 from app.routers.errors import ApiError
 from app.storage.images import ImageStore
 from app.storage.images import get_image_store as get_images
@@ -46,7 +46,7 @@ def get_stream_store() -> StreamStore:
 @lru_cache(maxsize=1)
 def get_turnstile() -> Turnstile:
     # The client's own default made explicit: the same limit as each call's (R24)
-    return Turnstile(httpx.AsyncClient(timeout=TURNSTILE_TIMEOUT_S))  # clock: turnstile
+    return Turnstile(httpx.AsyncClient(timeout=None))  # each call passes its own limit
 
 
 def _no_session() -> ApiError:

@@ -137,19 +137,19 @@ clocks:
   - id: photo_store
     where: app/storage/images.py S3_CONNECT_TIMEOUT_S, S3_READ_TIMEOUT_S
     decides: the photo store not answering
-    why: a silent host; a refusal is already at once
+    why: a silent host; a refusal is already at once. Its one retry goes at once (S3ImageStore._call), boto3 retrying none
     value: 5 s + 10 s
     status: kept
     approved: owner, E097 #7
   - id: web_search
-    where: app/agents/tools/web_search.py TIMEOUT_SECONDS
+    where: app/agents/tools/web_search.py TIMEOUT_SECONDS, the SDK's own limit (it takes no "none"); no wait_for over it
     decides: Tavily not answering (the coach answers without search)
     why: a silent host
     value: 5 s
     status: kept
     approved: owner, E097 #7
   - id: turnstile
-    where: app/orchestration/sessions.py TURNSTILE_TIMEOUT_S, each call's; app/dependencies.py the client's
+    where: app/orchestration/sessions.py TURNSTILE_TIMEOUT_S, each call's (the client in app/dependencies.py has none)
     decides: Cloudflare Turnstile not answering
     why: a silent host
     value: 5 s
@@ -263,6 +263,14 @@ clocks:
     value: as in each file
     status: calendar
   # --- Removed in R24 (E097) ---
+  - id: photo_store_backoff
+    where: boto3's standard retry mode (app/storage/images.py s3_client), a random wait before each retry
+    by: S3ImageStore._call's one retry, sent at once, on the store's own failures only (R24 step 5.4)
+    status: removed
+  - id: photo_store_expect
+    where: botocore's Expect 100-continue on an upload, which waits up to 1 s for the store's go-ahead and then sends anyway
+    by: the handler unregistered in s3_client; the photo goes with its headers (R24 step 5.4)
+    status: removed
   - id: model_connect
     where: app/providers/openai.py CONNECT_S, TIMEOUT (each call's, and the client's in app/orchestration/services.py)
     by: the header wait (model_headers_wait), which starts before the connect; a non-streaming call's total (owner, 24 Dec 2026, R24 step 5.1)

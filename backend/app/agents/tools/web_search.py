@@ -13,7 +13,6 @@ on the normalised query, and a search credit reserved before each real call.
   logged before the search are said to be held (Part E #52).
 """
 
-import asyncio
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -67,11 +66,9 @@ class WebSearch:
             if reservation is None:
                 return None  # a cap is reached: no call
         try:
-            raw = await asyncio.wait_for(  # clock: web_search
-                self._client.search(query, search_depth="basic", max_results=MAX_RESULTS,
-                                    timeout=TIMEOUT_SECONDS),
-                timeout=TIMEOUT_SECONDS,
-            )
+            # The SDK's own limit, its only one (it has no "none"): it raises TimeoutError
+            raw = await self._client.search(  # clock: web_search
+                query, search_depth="basic", max_results=MAX_RESULTS, timeout=TIMEOUT_SECONDS)
         except Exception:  # timeout or provider error: the credit is used (C.13)
             return None
         finally:

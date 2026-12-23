@@ -69,11 +69,12 @@ async def test_the_next_message_searches_again():
     assert len(client.calls) == 2
 
 
-async def test_timeout_returns_unavailable_and_counts_the_credit(ctx, monkeypatch):
-    monkeypatch.setattr(ws, "TIMEOUT_SECONDS", 0.05)
+async def test_timeout_returns_unavailable_and_counts_the_credit(ctx):
     store = FakeStore()
-    ctx.search = _service(FakeSearchClient(delay=1.0), store)
+    client = FakeSearchClient(error=TimeoutError(ws.TIMEOUT_SECONDS))  # as the SDK raises it
+    ctx.search = _service(client, store)
     out = await TOOL.run({"query": "q"}, ctx)
+    assert client.calls[0][1]["timeout"] == ws.TIMEOUT_SECONDS  # the SDK's own limit
     assert out == {"status": "search_unavailable"}
     assert store.used == 1 and store.reserved == 0
     assert ctx.untrusted is False

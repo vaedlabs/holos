@@ -561,6 +561,8 @@ failures:
       - tests/unit/tools/test_web_search.py::test_timeout_returns_unavailable_and_counts_the_credit
       - tests/unit/tools/test_web_search.py::test_provider_error_returns_unavailable_and_counts_the_credit
       - tests/unit/tools/test_web_search.py::test_unexpected_response_shape_is_unavailable_not_a_crash
+      - tests/unit/test_outside_down.py::test_search_refused_is_unavailable_at_once
+      - tests/unit/test_outside_down.py::test_search_closed_or_silent_is_unavailable
     seen_live: null
 
   - id: tools.search_cap
@@ -778,6 +780,9 @@ failures:
     tests:
       - tests/integration/test_chat.py::test_a_photo_storage_failure_keeps_the_turn
       - tests/unit/test_image_store.py::test_the_store_client_ends_a_silent_store_by_its_own_limits
+      - tests/unit/test_outside_down.py::test_photo_store_refused_is_an_error_at_once
+      - tests/unit/test_outside_down.py::test_photo_store_closed_or_silent_is_an_error_after_one_retry_at_once
+      - tests/unit/test_outside_down.py::test_only_the_stores_own_failure_is_retried
     seen_live: null
 
   - id: storage.turn_not_saved
@@ -819,6 +824,8 @@ failures:
     code: turnstile_unavailable
     tests:
       - tests/integration/test_sessions.py::test_turnstile_unavailable_fails_closed_with_503
+      - tests/unit/test_outside_down.py::test_turnstile_refused_fails_closed_at_once
+      - tests/unit/test_outside_down.py::test_turnstile_closed_or_silent_fails_closed
     seen_live: null
 
   # --- Safety ---

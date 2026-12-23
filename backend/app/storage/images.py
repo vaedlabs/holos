@@ -34,7 +34,7 @@ FAKE_ROOT = LOCAL_ROOT.with_name("uploads-e2e")
 # the database's region: seconds. At most 2 attempts of 5 + 10 s. Values: owner to set
 S3_CONNECT_TIMEOUT_S = 5  # clock: photo_store
 S3_READ_TIMEOUT_S = 10  # clock: photo_store
-S3_RETRIES = 1  # after the first attempt
+S3_RETRIES = 1  # after the first attempt, sent at once (_retried)
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
 
 
@@ -106,17 +106,33 @@ class S3ImageStore:
         self._client = client
         self._bucket = bucket
 
+    def _call(self, name: str, **params):
+        """One call, and S3_RETRIES more at once if the store failed (not the request):
+        boto3's own retries wait a random backoff first, a clock (R24, E097 #7)."""
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        for attempt in range(S3_RETRIES + 1):  # ends: the last attempt
+            try:
+                return getattr(self._client, name)(Bucket=self._bucket, **params)
+            except ClientError as error:
+                status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+                if attempt == S3_RETRIES or not (status >= 500 or status == 429):
+                    raise
+            except BotoCoreError:  # a refused or lost connection, or a limit reached
+                if attempt == S3_RETRIES:
+                    raise
+        raise AssertionError("unreachable")
+
     async def put(self, key: str, data: bytes) -> None:
-        await anyio.to_thread.run_sync(lambda: self._client.put_object(
-            Bucket=self._bucket, Key=checked(key), Body=data, ContentType="image/jpeg"))
+        await anyio.to_thread.run_sync(lambda: self._call(
+            "put_object", Key=checked(key), Body=data, ContentType="image/jpeg"))
 
     async def get(self, key: str) -> bytes | None:
         from botocore.exceptions import ClientError
 
         def read() -> bytes | None:
             try:
-                return self._client.get_object(Bucket=self._bucket, Key=checked(key))[
-                    "Body"].read()
+                return self._call("get_object", Key=checked(key))["Body"].read()
             except ClientError as error:
                 if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                     return None
@@ -130,13 +146,12 @@ class S3ImageStore:
         def delete() -> int:
             count, token = 0, None
             while True:  # ends: the last listing page
-                page = self._client.list_objects_v2(
-                    Bucket=self._bucket, Prefix=prefix,
-                    **({"ContinuationToken": token} if token else {}))
+                page = self._call("list_objects_v2", Prefix=prefix,
+                                  **({"ContinuationToken": token} if token else {}))
                 keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
                 if keys:  # at most 1,000 per listing page, which is the delete limit
-                    result = self._client.delete_objects(
-                        Bucket=self._bucket, Delete={"Objects": keys, "Quiet": True})
+                    result = self._call("delete_objects",
+                                        Delete={"Objects": keys, "Quiet": True})
                     if result.get("Errors"):
                         raise RuntimeError(f"{len(result['Errors'])} objects not deleted")
                     count += len(keys)
@@ -162,9 +177,14 @@ def get_image_store() -> ImageStore:
 def s3_client(store):
     import boto3
     from botocore.config import Config
+    from botocore.handlers import add_expect_header
 
-    return boto3.client(  # clock: photo_store
+    client = boto3.client(  # clock: photo_store
         "s3", endpoint_url=store.url, aws_access_key_id=store.key,
         aws_secret_access_key=store.secret, region_name=store.region,
         config=Config(connect_timeout=S3_CONNECT_TIMEOUT_S, read_timeout=S3_READ_TIMEOUT_S,
-                      retries={"max_attempts": S3_RETRIES, "mode": "standard"}))
+                      retries={"total_max_attempts": 1}))  # no retry of boto3's: _call's
+    # "Expect: 100-continue" waits up to 1 s for the store before sending the body anyway:
+    # a clock that decides nothing (R24); the photo goes with its headers
+    client.meta.events.unregister("before-call.s3", add_expect_header)
+    return client
