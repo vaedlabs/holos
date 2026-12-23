@@ -60,4 +60,18 @@ export function fakeFetch(handlers) {
 }
 
 /** No browser here: the tests decide when the network changes. */
-export const quietNetwork = { onOffline: () => () => {}, onOnline: () => () => {} }
+export const quietNetwork = { onOffline: () => () => {}, onOnline: () => () => {},
+                              offline: () => false }
+
+/** A network the test takes offline and brings back, firing `online` as a browser does. */
+export function switchableNetwork() {
+  let down = false
+  const listeners = new Set()
+  return {
+    onOffline: () => () => {},
+    onOnline: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    offline: () => down,
+    goOffline: () => { down = true },
+    goOnline: () => { down = false; for (const fn of [...listeners]) fn() },
+  }
+}

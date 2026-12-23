@@ -453,7 +453,7 @@ failures:
     layer: stream
     what: The phone loses its connection mid-answer.
     cause: none
-    handling: The request keeps running; a reconnect replays the saved events, then follows live ones.
+    handling: The request keeps running; the browser reconnects at once (offline, on its online event, R24), and the reconnect replays the saved events, then follows live ones. Browser tests in frontend/tests/unit/stream.test.js and frontend/tests/e2e/cut.spec.js.
     person_sees: The rest of the answer.
     code: null
     tests:

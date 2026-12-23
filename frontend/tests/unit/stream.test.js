@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { rememberSession } from '@/lib/api'
 import { CONTRACT_VERSION, EventParser, INTERRUPTED, retryId, sendChat } from '@/lib/stream'
 
-import { fakeFetch, json, noHeaders, quietNetwork, streamed, wire } from './fake_server'
+import { fakeFetch, json, noHeaders, quietNetwork, streamed, switchableNetwork, wire } from './fake_server'
 
 const CONTRACTS = path.resolve(__dirname, '../../../contracts')
 const SAMPLES = fs.readdirSync(path.join(CONTRACTS, 'streams')).filter((f) => f.endsWith('.jsonl'))
@@ -194,6 +194,39 @@ describe('sendChat', () => {
     const result = await sendChat(INPUT, { ...FAST, fetchImpl })
     expect(result).toMatchObject({ outcome: 'error', code: 'interrupted' })
     expect(calls).toHaveLength(3)
+  })
+
+  it('offline, nothing is tried until the browser is back online (owner, 24 Dec 2026)', async () => {
+    const network = switchableNetwork()
+    const dropped = streamed([wire(ACCEPTED)])
+    const { fetchImpl, calls } = fakeFetch([
+      (init) => { network.goOffline(); return dropped(init) }, // the network goes mid-answer
+      streamed([TEXT, DONE].map(wire)),
+    ])
+    let waiting
+    const reconnecting = new Promise((resolve) => { waiting = resolve })
+    const answer = sendChat(INPUT, { ...FAST, network, fetchImpl,
+                                     onStatus: (s) => s === 'reconnecting' && waiting() })
+    await reconnecting
+    expect(calls).toHaveLength(1) // offline: no reconnect spent on a network that isn't there
+    network.goOnline()
+    expect((await answer).outcome).toBe('done')
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET'])
+  })
+
+  it('a reconnect that fails because the network went waits for it, not a count', async () => {
+    const network = switchableNetwork()
+    const { fetchImpl, calls } = fakeFetch([
+      streamed([wire(ACCEPTED)]),
+      () => { network.goOffline(); throw new TypeError('Failed to fetch') },
+      streamed([TEXT, DONE].map(wire)),
+    ])
+    let reconnects = 0
+    const onStatus = (s) => { // back online once it waits for that, as the browser fires it
+      if (s === 'reconnecting' && ++reconnects === 2) queueMicrotask(network.goOnline)
+    }
+    expect((await sendChat(INPUT, { ...FAST, network, fetchImpl, onStatus })).outcome).toBe('done')
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET'])
   })
 
   it('a server that never sends its headers is a quiet stream too', async () => {

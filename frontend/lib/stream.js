@@ -13,7 +13,9 @@
  * then `onStatus('live')` once it is back. A reconnect asks for the events after the last
  * `seq`, at once (R24: no wait of our own guesses when the server is back). It goes on
  * while each brings something new; a refused one, or one that brought nothing, makes the
- * answer `interrupted`, and the person's tap tries again (`retryId`). A reconnect that
+ * answer `interrupted`, and the person's tap tries again (`retryId`). While the browser is
+ * offline nothing is tried: the browser's `online` event sends the next reconnect, which
+ * then counts as new (R24, owner 24 Dec 2026). A reconnect that
  * finds no request (404) means a crisis stream, which the server doesn't save: the
  * message is sent again, and the helplines come at once (Part E #59, F10).
  *
@@ -40,7 +42,7 @@ const TERMINAL = new Set(['done', 'error'])
  * @typedef {import('../types/app').ChatEvent} ChatEvent
  * @typedef {Extract<ChatEvent, { name: 'done' | 'error' }>} Terminal
  * @typedef {(fn: () => void) => () => void} Listen
- * @typedef {{ onOffline: Listen, onOnline: Listen }} Network
+ * @typedef {{ onOffline: Listen, onOnline: Listen, offline: () => boolean }} Network
  * @typedef {{ retryAfter?: number | null, keepMessage: boolean, clientRequestId: string }} ResultBase
  * @typedef {ResultBase & ({ outcome: 'done', code?: undefined, message?: undefined,
  *   done: Extract<ChatEvent, { name: 'done' }>['data'] }
@@ -169,6 +171,15 @@ export async function sendChat(input, {
     }
   }
   const stopListening = network.onOffline(() => current?.abort())
+  /** Waits for the `online` event while the browser is offline; true if it waited. */
+  const backOnline = async () => {
+    if (!network.offline()) return false
+    onStatus('reconnecting')
+    await new Promise((resolve) => {
+      const stop = network.onOnline(() => { stop(); resolve(undefined) })
+    })
+    return true
+  }
 
   try {
     // The request (C.5): its HTTP refusals come before any event
@@ -200,10 +211,12 @@ export async function sendChat(input, {
     if (response !== null) await read(response)
 
     // Reconnects (Part E #34): the same request, from the last event seen, at once. Each
-    // must bring something new, so the loop ends on a count, not a time (R24)
+    // must bring something new, so the loop ends on a count, not a time (R24); being back
+    // online is new too
     let before = null
-    // ends: a count: each reconnect must bring a new event
-    while (!terminal && before !== lastSeq) {
+    // ends: a terminal event, or a reconnect online that brought nothing
+    while (!terminal) {
+      if (!(await backOnline()) && before === lastSeq) break
       before = lastSeq
       onStatus('reconnecting')
       let again
@@ -211,6 +224,10 @@ export async function sendChat(input, {
         again = await connect(
           `${API_URL}/agents/chat/stream/${clientRequestId}?after=${lastSeq}`)
       } catch {
+        if (network.offline()) { // the network went: wait for it, not a count
+          before = null
+          continue
+        }
         break
       }
       if (again.status === 404 && !resent) { // a crisis stream: never saved
@@ -282,5 +299,6 @@ function browserNetwork() {
     window.addEventListener(name, fn)
     return () => window.removeEventListener(name, fn)
   }
-  return { onOffline: listen('offline'), onOnline: listen('online') }
+  return { onOffline: listen('offline'), onOnline: listen('online'),
+           offline: () => typeof navigator !== 'undefined' && navigator.onLine === false }
 }
