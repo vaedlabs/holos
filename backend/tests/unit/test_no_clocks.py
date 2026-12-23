@@ -31,7 +31,7 @@ PY_CLOCK = re.compile(
 JS_CLOCK = re.compile(r"\bsetTimeout\(|\bsetInterval\(|AbortSignal\.timeout|"
                       r"\b[A-Z][A-Z0-9_]*_(?:MS|S)\s*=")
 TAG = re.compile(r"clock: ([a-z0-9_]+)")
-YIELD = re.compile(r"sleep\(0\)")  # gives the loop a turn: waits on nothing
+YIELD = re.compile(r"sleep\(0\)|\btimeout=None\b")  # a turn of the loop, or no limit: no wait
 
 
 def _files() -> list[Path]:

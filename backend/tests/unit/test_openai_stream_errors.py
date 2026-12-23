@@ -134,9 +134,9 @@ async def test_a_failed_response_event_is_mapped_like_an_error_event(code, error
     assert caught.value.retryable == (error is ProviderUnavailable)
 
 
-async def test_every_call_passes_its_own_connect_limit_and_no_other():
-    """R24, E097 #6: the SDK's hidden 600 s never applies, and nothing but the connect
-    limit ends a call at the HTTP layer (the ResilientProvider's rules do the rest)."""
+async def test_no_call_has_a_limit_at_the_http_layer():
+    """R24, E097 #6: the SDK's hidden 600 s never applies; the ResilientProvider's header
+    wait ends a call that never connects."""
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -148,4 +148,4 @@ async def test_every_call_passes_its_own_connect_limit_and_no_other():
         transport=httpx.MockTransport(handler)))
     with pytest.raises(ProviderUnavailable):  # the stream ends without a reply
         await _generate(provider)
-    assert seen == [{"connect": 5.0, "read": None, "write": None, "pool": None}]
+    assert seen == [{"connect": None, "read": None, "write": None, "pool": None}]

@@ -14,9 +14,10 @@ call. Nothing reaches the user from here: the result is built from the final
 The request ID (`x-request-id`, which OpenAI support can look up) is reported to
 `opened` when the headers arrive, and carried on the result and on every error.
 
-Each call's only HTTP limit is the connect limit (TIMEOUT): the ResilientProvider ends a
-call that sends no headers or stops sending events, and nothing ends one that is writing
-(R24, E097 #6). Without it the SDK's hidden 600 s would apply.
+No call has a limit at the HTTP layer (NO_LIMIT, each call's; else the SDK's hidden 600 s
+applies): the ResilientProvider's header wait ends a call that never connects or sends no
+headers, its gap rule one that stops sending events, and nothing ends one that is writing
+(R24, E097 #6).
 """
 
 import base64
@@ -58,9 +59,8 @@ OUTPUT_EVENTS = frozenset({
     "response.refusal.delta",
 })
 FINAL_EVENTS = frozenset({"response.completed", "response.incomplete"})
-# A connection to OpenAI that neither opens nor is refused: a silent host
-CONNECT_S = 5.0  # clock: model_connect
-TIMEOUT = httpx.Timeout(None, connect=CONNECT_S)
+# A host that never answers the connect is silent too: the header wait ends it (R24)
+NO_LIMIT = httpx.Timeout(None)
 
 
 class OpenAIProvider:
@@ -92,7 +92,7 @@ class OpenAIProvider:
             "reasoning": {"effort": options.reasoning},
             "store": False,
             "stream": True,
-            "timeout": TIMEOUT,
+            "timeout": NO_LIMIT,
         }
         if system:
             request["instructions"] = system
