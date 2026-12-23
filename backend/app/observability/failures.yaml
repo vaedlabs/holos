@@ -717,6 +717,18 @@ failures:
       - tests/integration/test_database_silent.py::test_a_statement_past_the_limit_of_work_a_person_waits_for
     seen_live: null
 
+  - id: data.connections_killed
+    layer: data
+    what: Postgres ends the process's connections (pg_terminate_backend, a restart, a failover) while it stays up.
+    cause: none
+    handling: Each is an error the moment it's used, never a wait. With the worker lock's connection, its jobs are cancelled at once and the next request takes a new lock; with only the work's, the pool reconnects and the turn goes on (R24).
+    person_sees: The coach is unavailable right now. Please try again. (with the lock's; nothing otherwise)
+    code: unavailable
+    tests:
+      - tests/integration/test_database_killed.py::test_connections_killed_mid_coach_call
+      - tests/integration/test_database_silent.py::test_a_killed_backend_is_an_error_at_once
+    seen_live: null
+
   - id: data.confirm_race
     layer: data
     what: Two confirms of one entry at once, or its save fails.
