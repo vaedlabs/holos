@@ -161,7 +161,6 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
     # The job outlives its request: its lines carry the trace (and the request ID the task
     # was started with), whichever request is reading the stream (R14)
     TRACE_ID.set(trace_id)
-    helpers: list[asyncio.Task[Any]] = []
     tail: list[Event] = []  # what the live stream was ended with, if the job broke
 
     key = job.admitted.worker_key
@@ -172,7 +171,6 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
         WORKER_KEY.set(key)  # save_turn writes only while this key's lock is held
 
     async def work() -> None:
-        helpers.append(asyncio.create_task(job.composer.still_working()))
         await job.composer.accepted(contract_version)
         await run_chat(job, services)
 
@@ -186,17 +184,6 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
         # The person first: everything below may wait on the database, and the composer's
         # own lock may be held by a helper that does (R22)
         tail += live.end(trace_id)
-        # A helper that failed is logged; it never keeps the lease or the trace back
-        # (a "still working" that lost its race to the end did, found in CI)
-        for task in helpers:
-            task.cancel()
-        for task in helpers:
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                log.exception("chat helper failed: trace=%s cause=bug", trace_id)
         if tail:
             log.error("chat job ended without its final event: trace=%s", trace_id)
             await _end_saved(streams, trace_id, tail)

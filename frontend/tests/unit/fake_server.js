@@ -31,6 +31,13 @@ export function streamed(parts, { hang = false, status = 200 } = {}) {
   }
 }
 
+/** A server that never sends its headers: the request waits until it is aborted. */
+export function noHeaders() {
+  return (init) => new Promise((_, reject) => {
+    init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  })
+}
+
 export function json(status, body, headers = {}) {
   return () => new Response(body === undefined ? null : JSON.stringify(body), {
     status, headers: { 'content-type': 'application/json', ...headers } })

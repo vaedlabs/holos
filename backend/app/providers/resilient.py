@@ -1,26 +1,31 @@
 """ResilientProvider: deadlines, backup calls, retries, the fallback route and a circuit
 breaker per provider (Plan C.9). Every time rule reads the call's measured Speed.
 
-* Each call is bounded in our code at its deadline; no time left → ProviderTimeout.
-* A streaming call (Part E #35) also fails on silence: no output within
-  STALL_FIRST_S of sending, or no new output for STALL_GAP_S once writing →
-  ProviderStalled. A long reply that keeps writing runs to the deadline.
-* A slow call gets one identical backup call (Backups): a streaming call with no
-  output yet at its kind's live p90 of time to first output (never once writing); a
-  non-streaming call still running at its kind's live p90. Only if the p50 is still
-  left, a slot is free at once, backups are under 10% of the last minute's calls (not
-  capped for the router's, R20) and the budget allows it. The first reply wins; the
-  cancelled call is charged at the winner's usage.
-* Retry on 429, 5xx and timeouts: at most 2, and only if the call's p95 + 0.5 s is
-  left after the wait. A longer Retry-After gives the route up at once.
+* A streaming call (Part E #35, R24 E097 #6) has two stages (D100). Before the response
+  headers it is silent, so a clock ends it: STALL_FIRST_S, or its deadline if sooner
+  (ProviderStalled no_headers, or ProviderTimeout). After them events keep coming, so
+  no clock but the gap rule: no event for STALL_GAP_S → ProviderStalled. A reply that
+  keeps writing ends when complete, at max_output_tokens or when the connection closes,
+  never at its deadline.
+* A non-streaming call shows nothing until it ends: bounded at its deadline.
+* A slow call gets one identical backup call (Backups): a streaming call still waiting
+  for its headers at its kind's live p90 (never once answered); a non-streaming call
+  still running at its kind's live p90. Only if the p50 is still left, a slot is free at
+  once, backups are under 10% of the process's last 200 calls (not capped for the
+  router's, R20) and the budget allows it. The first reply wins; the cancelled call is
+  charged at the winner's usage.
+* Retry on 429, 5xx and timeouts: once, at once, unless the provider asked for a wait
+  (Retry-After), and only if the call's p95 + 0.5 s is left after it. A longer
+  Retry-After gives the route up at once. A retry or the fallback sends the person a
+  `still_working` step (E097 #4).
 * Then the fallback (another model or provider), with the same rules.
-* Breaker per provider: a call is bad if it fails retryably (a stall included) or, not
-  streaming, is still running at its p99; a timeout at our own deadline is neither
-  good nor bad (for a non-streaming call, only before its p99). Opens
-  when 5 calls within 60 s were bad and they were at least half; after 30 s one
-  trial call goes through (half-open); good closes it, bad reopens it.
-* An account failure (key rejected, out of credit) opens the breaker at once, for 5
-  minutes, and logs one alert line; it isn't retried, but a fallback route may run.
+* Breaker per provider, on counts (E097 #8): a call is bad if it fails retryably (a
+  stall included) or, not streaming, is still running at its p99; a timeout at our own
+  deadline is neither good nor bad (for a non-streaming call, only before its p99).
+  Opens after 5 bad calls in a row; then the next call is its one trial (half-open):
+  good closes it, bad reopens it, and while it runs other calls fail fast.
+* An account failure (key rejected, out of credit) opens the breaker at once and logs
+  one alert line; it isn't retried, but a fallback route may run.
 * Bad requests and malformed replies are not retried here: they say nothing about
   provider health. The agent's own retry (C.10 step 6) handles malformed replies.
 * Every attempt, also one that never went out, is recorded on the plan's trace with
@@ -29,7 +34,6 @@ breaker per provider (Plan C.9). Every time rule reads the call's measured Speed
 
 import asyncio
 import logging
-import random
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -61,73 +65,60 @@ from .scheduler import FairScheduler
 
 log = logging.getLogger(__name__)
 
-MAX_RETRIES = 2
-BASE_DELAY_S = 0.5
-MAX_DELAY_S = 4.0  # the longest backoff of our own; a Retry-After is honoured in full
-BREAKER_BAD_CALLS = 5
-BREAKER_BAD_SHARE = 0.5
-BREAKER_WINDOW_S = 60.0
-BREAKER_COOLDOWN_S = 30.0
-# A fixed key or a top-up is picked up within this; each trial is one failed request
-ACCOUNT_COOLDOWN_S = 300.0
+# One retry, at once: a wait of our own guesses when the provider recovers; a
+# Retry-After is its own answer, honoured in full (R24)
+MAX_RETRIES = 1
+BREAKER_BAD_CALLS = 5  # bad calls in a row that open the breaker
 SPEED_WINDOW = 200  # the live p90 is taken over this many recent calls of a kind
 SPEED_MIN_SAMPLES = 50  # below this, the measured table's p90 is used
-BACKUP_SHARE = 0.1  # at most this share of the last minute's calls get a backup
+BACKUP_CALLS = 200  # backups are counted over this many recent calls
+BACKUP_SHARE = 0.1  # at most this share of them are backups
 # Kinds of call whose backups the share doesn't cap (owner, 1 Dec 2026, R20 3-a): the
 # router's is about $0.0001 and every turn waits on it; in a slow spell the cap ran out
 # just when backups were needed. The budget still has to allow each one
 UNCAPPED = frozenset({"router"})
-BACKUP_WINDOW_S = 60.0
-# Silence rules for streaming calls (Part E #35). Measured 29 Oct 2026: on a typical
-# day the first output came within 4.7 s (84 calls), but in an hour when OpenAI was
-# slower healthy calls took up to 13.9 s (1,665 calls), so 20 s; pauses once writing
-# were at most 0.6 s
-STALL_FIRST_S = 20.0
-STALL_GAP_S = 5.0
+# Silence rules for streaming calls (Part E #35, D100). The wait is before the response
+# headers: p90 2.2 s, at most 2.8 s on a quiet hour (23 Dec 2026); in a slow hour (29 Oct
+# 2026) healthy calls took up to 13.9 s to first output, so 20 s for the headers. After
+# them no gap between events was over 0.75 s (D100; 0.6 s on 29 Oct)
+STALL_FIRST_S = 20.0  # clock: model_headers_wait
+STALL_GAP_S = 5.0  # clock: model_gap
 
 
 @dataclass
 class CircuitBreaker:
-    clock: Callable[[], float] = time.monotonic
-    state: str = "closed"  # closed, open, half_open
-    opened_at: float = 0.0
+    """Counts, not time (R24, E097 #8): BREAKER_BAD_CALLS bad calls in a row open it, and
+    the next call is its one trial. A wait would only guess when the provider is back;
+    the trial asks it, one call at a time."""
+
+    state: str = "closed"  # closed, open, half_open (a trial is running)
     account: bool = False  # opened because the provider refused our account
-    trial_in_flight: bool = False
-    calls: deque[tuple[float, bool]] = field(default_factory=deque)  # within the window
+    bad_in_a_row: int = 0
 
     def allow(self) -> bool:
-        now = self.clock()
-        if self.state == "open" and now - self.opened_at >= self._cooldown():
-            self.state, self.trial_in_flight = "half_open", False
         if self.state == "closed":
             return True
-        if self.state == "half_open" and not self.trial_in_flight:
-            self.trial_in_flight = True
+        if self.state == "open":
+            self.state = "half_open"  # this call is the trial
             return True
-        return False
+        return False  # a trial is running
 
-    def retry_after(self) -> float | None:
-        """Seconds until the trial call, while open; None if calls may go through."""
-        if self.state != "open":
-            return None
-        left = self.opened_at + self._cooldown() - self.clock()
-        return left if left > 0 else None
-
-    def _cooldown(self) -> float:
-        return ACCOUNT_COOLDOWN_S if self.account else BREAKER_COOLDOWN_S
+    def refusing(self) -> bool:
+        """A trial is running: admission refuses rather than start a doomed request."""
+        return self.state == "half_open"
 
     def trip_account(self, provider: str) -> None:
         """The provider refused our account: open now, whatever the recent calls."""
-        if self.state != "open":
+        if not (self.account and self.state != "closed"):
             log.error("ALERT provider_account: %s refused our account (key or credit); "
-                      "calls to it stop for %d s", provider, ACCOUNT_COOLDOWN_S)
-        self.state, self.opened_at, self.account = "open", self.clock(), True
-        self.trial_in_flight = False
-        self.calls.clear()
+                      "each request tries it once until it answers", provider)
+        self.state, self.account, self.bad_in_a_row = "open", True, 0
 
     def end_trial(self) -> None:
-        """The trial call was never made (no slot or no budget): another may try."""
-        self.trial_in_flight = False
+        """The trial call was never made, or said nothing (our own deadline): another
+        may try."""
+        if self.state == "half_open":
+            self.state = "open"
 
     def record_success(self) -> None:
         self._record(bad=False)
@@ -136,35 +127,27 @@ class CircuitBreaker:
         self._record(bad=True)
 
     def _record(self, bad: bool) -> None:
-        now = self.clock()
         if self.state == "half_open":
-            if bad:
-                self.state, self.opened_at, self.trial_in_flight = "open", now, False
-            else:
-                self.state, self.trial_in_flight, self.account = "closed", False, False
-                self.calls.clear()
+            self.state = "open" if bad else "closed"
+            self.account = self.account and bad
+            self.bad_in_a_row = 0
             return
         if self.state == "open":
             return  # a call that started before the breaker opened
-        self.calls.append((now, bad))
-        while self.calls and now - self.calls[0][0] > BREAKER_WINDOW_S:
-            self.calls.popleft()
-        bad_calls = sum(b for _, b in self.calls)
-        if bad_calls >= BREAKER_BAD_CALLS and bad_calls >= BREAKER_BAD_SHARE * len(self.calls):
-            self.state, self.opened_at = "open", now
-            self.calls.clear()
+        self.bad_in_a_row = self.bad_in_a_row + 1 if bad else 0
+        if self.bad_in_a_row >= BREAKER_BAD_CALLS:
+            self.state, self.bad_in_a_row = "open", 0
 
 
 class Breakers:
     """One breaker per provider name, shared by every request in the process."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
-        self._clock = clock
+    def __init__(self) -> None:
         self._breakers: dict[str, CircuitBreaker] = {}
 
     def __getitem__(self, provider: str) -> CircuitBreaker:
         if provider not in self._breakers:
-            self._breakers[provider] = CircuitBreaker(clock=self._clock)
+            self._breakers[provider] = CircuitBreaker()
         return self._breakers[provider]
 
 
@@ -172,13 +155,12 @@ class Backups:
     """When a slow call gets a backup (Part E #32), shared by every request in the
     process. Provider speed drifts from day to day (Part D: the median doubled
     overnight), so the threshold is the live p90 of each kind of call, and backups
-    are capped at 10% of the last minute's calls (at least 1)."""
+    are capped at 10% of the last 200 calls, backups included (at least 1): a count, not
+    a time window (R24, E097 #5)."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
-        self._clock = clock
+    def __init__(self) -> None:
         self._times: dict[str, deque[float]] = {}
-        self._calls: deque[float] = deque()
-        self._backups: deque[float] = deque()
+        self._recent: deque[bool] = deque(maxlen=BACKUP_CALLS)  # True: a backup
 
     def threshold(self, kind: str, table: Speed, streaming: bool = False) -> float:
         times = self._times.get(kind)
@@ -188,25 +170,21 @@ class Backups:
         return ordered[int(0.9 * len(ordered))]
 
     def record_time(self, kind: str, seconds: float) -> None:
-        """A call's time to its first output (streaming) or to its reply; a cancelled
+        """A call's time to its headers (streaming) or to its reply; a cancelled
         call's time so far. Cancelled calls all ran past the threshold, so they still
         count on the right side of p90."""
         self._times.setdefault(kind, deque(maxlen=SPEED_WINDOW)).append(seconds)
 
     def note_call(self) -> None:
-        self._calls.append(self._clock())
+        self._recent.append(False)
 
     def take(self, kind: str | None = None) -> bool:
-        """Room for one more backup in the last minute's share (any for an UNCAPPED
+        """Room for one more backup in the recent calls' share (any for an UNCAPPED
         kind); takes it if so."""
-        now = self._clock()
-        for times in (self._calls, self._backups):
-            while times and now - times[0] > BACKUP_WINDOW_S:
-                times.popleft()
-        if kind not in UNCAPPED and len(self._backups) + 1 > max(
-                1, BACKUP_SHARE * len(self._calls)):
+        if kind not in UNCAPPED and sum(self._recent) + 1 > max(
+                1, BACKUP_SHARE * len(self._recent)):
             return False
-        self._backups.append(now)
+        self._recent.append(True)
         return True
 
 
@@ -246,8 +224,11 @@ class _Watch:
     """One streaming call's progress, for the silence rules and the backup decision."""
 
     started: float
+    opened: float | None = None  # the response headers came
     first_output: float | None = None
-    last_output: float | None = None
+    last_event: float | None = None  # the headers or any event since
+    # Set with `opened`: the watcher moves from the header wait to the gap rule at once
+    answered: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True)
@@ -269,7 +250,6 @@ class ResilientProvider:
         scheduler: FairScheduler | None = None,
         backups: Backups | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        jitter: Callable[[], float] = random.random,
         clock: Callable[[], float] = time.monotonic,
         stall_first_s: float = STALL_FIRST_S,
         stall_gap_s: float = STALL_GAP_S,
@@ -279,9 +259,8 @@ class ResilientProvider:
         self._stall_gap_s = stall_gap_s
         self._breakers = breakers
         self._scheduler = scheduler or FairScheduler(clock=clock)
-        self._backups = backups or Backups(clock)
+        self._backups = backups or Backups()
         self._sleep = sleep
-        self._jitter = jitter
         self._clock = clock
 
     async def generate(
@@ -298,6 +277,8 @@ class ResilientProvider:
             plan = replace(plan, trace=Trace("untraced", self._clock))
         last: ProviderError | None = None
         for n, route in enumerate(self._routes):
+            if n:
+                _trace(plan).step("still_working", outcome="fallback", detail=plan.kind)
             try:
                 return await self._route(route, plan, call, fallback=n > 0)
             except ProviderError as exc:
@@ -324,12 +305,14 @@ class ResilientProvider:
             try:
                 return await self._attempt(route, plan, call, breaker, role)
             except ProviderError as exc:
-                if not exc.retryable or attempt == MAX_RETRIES or breaker.state == "open":
+                if not exc.retryable or attempt == MAX_RETRIES or breaker.state != "closed":
                     raise
-                wait = self._delay(attempt, exc.retry_after)
+                wait = exc.retry_after or 0.0
                 if self._left(plan) - wait < plan.speed.p95 + TIMEOUT_OVERSHOOT_S:
                     raise  # no time for a retry to succeed: give the route up now
-                await self._sleep(wait)
+                _trace(plan).step("still_working", outcome="retry", detail=plan.kind)
+                if wait:
+                    await self._sleep(wait)  # clock: model_retry_after
         raise AssertionError("unreachable")
 
     async def _attempt(self, route: Route, plan: CallPlan, call: dict[str, Any],
@@ -388,10 +371,10 @@ class ResilientProvider:
                 wait = self._backups.threshold(plan.kind, plan.speed, streaming)
             else:
                 wait = (plan.speed.first_p90 or plan.speed.p90) if streaming else plan.speed.p90
-            done, _ = await asyncio.wait(tasks, timeout=wait)
-            # A streaming call that is writing is on its way: never back it up
-            writing = streaming and watch.first_output is not None
-            if not done and not writing:
+            done, _ = await asyncio.wait(tasks, timeout=wait)  # clock: model_backup
+            # A streaming call that has answered is on its way: never back it up
+            answered = streaming and watch.opened is not None
+            if not done and not answered:
                 # A slow call without a backup says why on the trace (Part E #39)
                 backup = (await self._backup(route, plan, call, race)
                           if breaker.state == "closed" else "breaker_not_closed")
@@ -459,8 +442,8 @@ class ResilientProvider:
         usage: Usage | None = None
 
         def speed_sample() -> float:
-            # Streaming: time to first output, the start that backups key on
-            end = watch.first_output if streaming and watch.first_output else self._clock()
+            # Streaming: time to the headers, the wait that backups key on (D100)
+            end = watch.opened if streaming and watch.opened else self._clock()
             return end - started
 
         try:
@@ -470,20 +453,20 @@ class ResilientProvider:
                 raise ProviderTimeout("no time left", name, cause="no_time_left")
             options = replace(route.options, timeout_s=left)
             try:
-                async with asyncio.timeout(left):
-                    request = route.provider.generate(
-                        call["messages"], options=options, system=call["system"],
-                        tools=call["tools"], schema=call["schema"],
-                        progress=self._progress(watch, record, _trace(plan)) if streaming
-                        else None,
-                        opened=self._opened(record, _trace(plan)))
-                    result = await (self._watched(request, watch, name) if streaming
-                                    else request)
+                request = route.provider.generate(
+                    call["messages"], options=options, system=call["system"],
+                    tools=call["tools"], schema=call["schema"],
+                    progress=self._progress(watch, record, _trace(plan)) if streaming
+                    else None,
+                    opened=self._opened(watch, record, _trace(plan)))
+                if streaming:
+                    result = await self._watched(request, watch, name, plan.deadline)
+                else:
+                    async with asyncio.timeout(left):  # clock: model_non_streaming_total
+                        result = await request
             except TimeoutError:
-                writing = watch.first_output is not None
-                raise ProviderTimeout(
-                    "deadline reached" + (" while writing" if writing else ""), name,
-                    cause="deadline_writing" if writing else "deadline_waiting") from None
+                raise ProviderTimeout("deadline reached", name,
+                                      cause="deadline_waiting") from None
             except _NOT_BILLED:
                 outcome = "release"
                 raise
@@ -509,17 +492,21 @@ class ResilientProvider:
     def _progress(self, watch: _Watch, record: Attempt,
                   trace: Trace) -> Callable[[bool], None]:
         def on_event(output: bool) -> None:
-            if output:
-                now = self._clock()
-                watch.last_output = now
-                if watch.first_output is None:
-                    watch.first_output = now
-                    record.first_output_ms = trace.ms()
+            now = self._clock()
+            watch.last_event = now
+            if watch.opened is None:  # a provider that reports no headers: the first event
+                watch.opened = now
+                watch.answered.set()
+            if output and watch.first_output is None:
+                watch.first_output = now
+                record.first_output_ms = trace.ms()
         return on_event
 
-    @staticmethod
-    def _opened(record: Attempt, trace: Trace) -> Callable[[str | None], None]:
+    def _opened(self, watch: _Watch, record: Attempt,
+                trace: Trace) -> Callable[[str | None], None]:
         def on_open(request_id: str | None) -> None:
+            watch.opened = watch.last_event = self._clock()
+            watch.answered.set()
             record.opened_ms = trace.ms()
             record.request_id = request_id
         return on_open
@@ -528,24 +515,37 @@ class ResilientProvider:
     def _record(plan: CallPlan, route: Route, role: Role) -> Attempt:
         return _trace(plan).attempt(plan.kind, route.provider.name, route.options.model, role)
 
-    async def _watched(self, request: Awaitable[LLMResult], watch: _Watch,
-                       name: str) -> LLMResult:
-        """Await a streaming call, failing it when it goes silent (Part E #35)."""
+    async def _watched(self, request: Awaitable[LLMResult], watch: _Watch, name: str,
+                       deadline: float) -> LLMResult:
+        """Await a streaming call, failing it when it goes silent (Part E #35): before its
+        headers at STALL_FIRST_S or its deadline, after them on a gap between events."""
         task = asyncio.ensure_future(request)
         try:
             while True:
-                if watch.last_output is None:  # set with first_output
-                    silent_until = watch.started + self._stall_first_s
+                if watch.last_event is None:  # set with opened
+                    silent_until = min(watch.started + self._stall_first_s, deadline)
                 else:
-                    silent_until = watch.last_output + self._stall_gap_s
+                    silent_until = watch.last_event + self._stall_gap_s
                 wait = silent_until - self._clock()
                 if wait <= 0:
-                    first = watch.first_output is None
-                    raise ProviderStalled(
-                        f"stalled: {'no output' if first else 'output stopped'}", name,
-                        cause="no_first_output" if first else "output_stopped")
-                done, _ = await asyncio.wait({task}, timeout=wait)
-                if done:
+                    if watch.last_event is not None:
+                        raise ProviderStalled("stalled: events stopped", name,
+                                              cause="output_stopped")
+                    if silent_until == deadline:
+                        raise ProviderTimeout("deadline reached", name,
+                                              cause="deadline_waiting")
+                    raise ProviderStalled("stalled: no headers", name, cause="no_headers")
+                # Before the headers, their arrival wakes the watcher for the gap rule
+                answered = (None if watch.last_event is not None
+                            else asyncio.ensure_future(watch.answered.wait()))
+                waiting: set[asyncio.Future[Any]] = {task, *([answered] if answered else [])}
+                try:
+                    done, _ = await asyncio.wait(  # clock: model_headers_wait
+                        waiting, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if answered is not None:
+                        answered.cancel()
+                if task in done:
                     return task.result()
         finally:
             if not task.done():
@@ -578,12 +578,6 @@ class ResilientProvider:
             await self._keep(plan, hold)
         elif outcome == "release":
             await self._release(plan, hold)
-
-    def _delay(self, attempt: int, retry_after: float | None) -> float:
-        if retry_after is not None:
-            return retry_after
-        backoff = BASE_DELAY_S * 2.0**attempt  # int ** int is typed Any (a negative power)
-        return min(backoff * (0.5 + self._jitter() / 2), MAX_DELAY_S)
 
 
 def _trace(plan: CallPlan) -> Trace:

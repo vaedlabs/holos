@@ -1,6 +1,7 @@
 """ResilientProvider: deadlines, backup calls, retries, fallback and the circuit breaker
-(Plan C.9, Part E #28). Retry and breaker rules run on a fake clock; deadlines and
-backup calls on real time with small speeds. The provider is the FakeProvider."""
+(Plan C.9, Part E #28). Retry rules run on a fake clock; the breaker and the backup cap
+on counts; deadlines and backup calls on real time with small speeds. The provider is the
+FakeProvider."""
 
 import asyncio
 import time
@@ -101,10 +102,10 @@ def _make(primary_script, fallback_script=None, *, clock=None, breakers=None,
         Route(primary, opts),
         Route(fallback, GenerateOptions(model="fallback-m", max_output_tokens=100))
         if fallback_script is not None else None,
-        breakers or Breakers(clock),
+        breakers or Breakers(),
         scheduler=scheduler or FairScheduler(SLOTS, global_slots=24, clock=clock),
         backups=backups,
-        sleep=asyncio.sleep if real_time else sleep, jitter=lambda: 0.0, clock=clock,
+        sleep=asyncio.sleep if real_time else sleep, clock=clock,
     )
     return rp, primary, fallback, sleeps, clock
 
@@ -119,21 +120,30 @@ def _plan(clock, left=25.0, speed=SLOW_SPEED, meter=None, principal="p", kind=""
 
 @pytest.mark.parametrize("error", [RateLimited("429"), ProviderUnavailable("503"),
                                    ProviderTimeout("timeout")])
-async def test_retries_retryable_errors(error):
+async def test_retries_retryable_errors_once_at_once(error):
     rp, primary, _, sleeps, clock = _make([error, OK])
     assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
-    assert len(primary.calls) == 2 and len(sleeps) == 1
+    assert len(primary.calls) == 2 and sleeps == []  # no wait of our own (R24)
 
 
-async def test_backoff_doubles_and_retry_after_is_honoured_in_full():
-    rp, _, _, sleeps, clock = _make([ProviderUnavailable("503"), ProviderUnavailable("503"), OK])
-    await rp.generate(MSG, plan=_plan(clock))
-    assert sleeps == [rs.BASE_DELAY_S * 0.5, rs.BASE_DELAY_S * 2 * 0.5]  # jitter 0 -> half
-    # Longer than our own backoff cap, but there is time: waited exactly as asked
-    rp, _, _, sleeps, clock = _make([RateLimited("429", retry_after=2.0),
-                                     RateLimited("429", retry_after=10.0), OK])
+async def test_a_retry_after_is_honoured_in_full():
+    rp, _, _, sleeps, clock = _make([RateLimited("429", retry_after=10.0), OK])
     await rp.generate(MSG, plan=_plan(clock, left=40))
-    assert sleeps == [2.0, 10.0]
+    assert sleeps == [10.0]
+
+
+async def test_a_retry_or_the_fallback_tells_the_person_it_is_still_working():
+    """E097 #4: the step goes when a retry or the fallback starts, not on a timer."""
+    from app.observability.tracer import Trace
+
+    rp, _, _, _, clock = _make([ProviderUnavailable("503"), ProviderUnavailable("503")],
+                               [OK])
+    trace = Trace("t", clock)
+    plan = CallPlan(deadline=clock() + 25, speed=SLOW_SPEED, principal="p", trace=trace,
+                    kind="physical")
+    await rp.generate(MSG, plan=plan)
+    assert [(s.name, s.outcome, s.detail) for s in trace.steps] == [
+        ("still_working", "retry", "physical"), ("still_working", "fallback", "physical")]
 
 
 async def test_a_retry_after_longer_than_the_time_left_gives_the_route_up_at_once():
@@ -149,28 +159,32 @@ async def test_a_retry_after_longer_than_the_time_left_gives_the_route_up_at_onc
 
 async def test_no_retry_unless_the_p95_plus_overshoot_is_left_after_the_wait():
     speed = Speed(p50=3.0, p90=60.0, p95=8.0, p99=120.0)
-    # 0.25 s backoff, then 8.5 s needed: 8.7 s left is enough, 8.7 - 0.25 < 8.5 is not
+    # 8.5 s needed: 8.6 s left is enough, 8.4 s is not; with a 2 s Retry-After, 10.6 s
     rp, primary, _, sleeps, clock = _make([ProviderUnavailable("503"), OK])
-    await rp.generate(MSG, plan=_plan(clock, left=8.76, speed=speed))
+    await rp.generate(MSG, plan=_plan(clock, left=8.6, speed=speed))
     assert len(primary.calls) == 2
     rp, primary, _, sleeps, clock = _make([ProviderUnavailable("503"), OK])
     with pytest.raises(ProviderUnavailable):
-        await rp.generate(MSG, plan=_plan(clock, left=8.7, speed=speed))
+        await rp.generate(MSG, plan=_plan(clock, left=8.4, speed=speed))
+    assert len(primary.calls) == 1 and sleeps == []
+    rp, primary, _, sleeps, clock = _make([RateLimited("429", retry_after=2.0), OK])
+    with pytest.raises(RateLimited):
+        await rp.generate(MSG, plan=_plan(clock, left=10.4, speed=speed))
     assert len(primary.calls) == 1 and sleeps == []
 
 
-async def test_at_most_two_retries_then_fallback():
-    rp, primary, fallback, _, clock = _make([ProviderUnavailable("x")] * 3, [OK])
+async def test_at_most_one_retry_then_fallback():
+    rp, primary, fallback, _, clock = _make([ProviderUnavailable("x")] * 2, [OK])
     assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
-    assert len(primary.calls) == 3 and len(fallback.calls) == 1
+    assert len(primary.calls) == 2 and len(fallback.calls) == 1
     assert fallback.calls[0].options.model == "fallback-m"
 
 
 async def test_both_routes_fail_raises_the_last_error():
-    rp, _, fallback, _, clock = _make([ProviderUnavailable("p")] * 3, [ProviderTimeout("f")] * 3)
+    rp, _, fallback, _, clock = _make([ProviderUnavailable("p")] * 2, [ProviderTimeout("f")] * 2)
     with pytest.raises(ProviderTimeout):
         await rp.generate(MSG, plan=_plan(clock))
-    assert len(fallback.calls) == 3
+    assert len(fallback.calls) == 2
 
 
 @pytest.mark.parametrize("error", [BadRequest("400"), MalformedOutput("bad json")])
@@ -255,11 +269,10 @@ async def test_no_backup_without_a_free_slot():
 
 
 async def test_no_backup_for_a_half_open_trial():
-    breakers = Breakers(time.monotonic)
+    breakers = Breakers()
     breaker = breakers["openai"]
     for _ in range(5):
         breaker.record_failure()
-    breaker.opened_at -= rs.BREAKER_COOLDOWN_S  # the cooldown has passed
     rp, primary, _, _, clock = _make([Slow(0.2, OK)], breakers=breakers, real_time=True)
     assert (await rp.generate(MSG, plan=_plan(clock, left=3, speed=FAST))).parsed == OK.parsed
     assert len(primary.calls) == 1 and breaker.state == "closed"
@@ -350,23 +363,23 @@ async def test_calls_record_their_times_and_cancelled_ones_too():
     assert times[-1] >= FAST.p90  # the cancelled one, at its time so far
 
 
-async def test_backups_are_capped_at_a_tenth_of_the_last_minutes_calls():
-    clock = Clock()
-    backups = Backups(clock)
-    assert backups.take()  # at least one a minute, even with little traffic
+async def test_backups_are_capped_at_a_tenth_of_the_last_200_calls():
+    backups = Backups()
+    assert backups.take()  # at least one, even with little traffic
     assert not backups.take()
     for _ in range(20):
         backups.note_call()
-    assert backups.take()  # 2 of 20 calls
+    assert backups.take()  # 2 of 22 calls
     assert not backups.take()
-    clock.now += rs.BACKUP_WINDOW_S + 1  # a minute later, the old ones have gone
+    for _ in range(rs.BACKUP_CALLS):  # a count, not a minute (R24): the old ones have gone
+        backups.note_call()
     assert backups.take()
 
 
 async def test_the_routers_backups_go_over_the_cap():
     """R20 3-a: the turn waits on the router, and its backup costs about $0.0001."""
-    backups = Backups(Clock())
-    assert backups.take("nutrition")  # this minute's one
+    backups = Backups()
+    assert backups.take("nutrition")  # the one allowed
     assert not backups.take("nutrition")
     assert all(backups.take("router") for _ in range(5))
     assert not backups.take("physical")  # and they still count against the others
@@ -374,7 +387,7 @@ async def test_the_routers_backups_go_over_the_cap():
 
 async def test_a_backup_over_the_cap_gives_back_its_slot_and_reservation():
     backups = Backups()
-    assert backups.take()  # this minute's one backup is used
+    assert backups.take()  # the one backup allowed is used
     meter = Meter()
     rp, primary, _, _, clock = _make([Slow(0.2, OK)], real_time=True, backups=backups)
     result = await rp.generate(MSG, plan=_plan(clock, left=3, speed=FAST, meter=meter))
@@ -392,8 +405,8 @@ async def test_a_call_over_budget_doesnt_run():
 
 async def test_unbilled_errors_release_the_reservation_and_unknown_usage_keeps_it():
     meter = Meter()
-    rp, _, _, _, clock = _make([RateLimited("429"), ProviderUnavailable("503"),
-                                ProviderTimeout("t")], [MalformedOutput("bad"), BadRequest("x")])
+    rp, _, _, _, clock = _make([RateLimited("429"), ProviderTimeout("t")],
+                               [ProviderUnavailable("503"), MalformedOutput("bad")])
     with pytest.raises(MalformedOutput):
         await rp.generate(MSG, plan=_plan(clock, meter=meter))
     # 429 and 503 weren't billed; the timeout and the unparsable reply may have been
@@ -413,50 +426,56 @@ async def test_a_shed_call_releases_its_reservation():
 # --- Circuit breaker ---
 
 
-async def test_breaker_opens_after_five_bad_calls_in_sixty_seconds():
-    clock = Clock()
-    breakers = Breakers(clock)
-    # 5 failures: one full attempt (3) plus two more
-    rp, _, _, _, _ = _make([ProviderUnavailable("x")] * 3, clock=clock, breakers=breakers)
+async def test_breaker_opens_after_five_bad_calls_in_a_row():
+    breakers = Breakers()
+    for script in ([ProviderUnavailable("x")] * 2, [ProviderUnavailable("x")] * 2):
+        rp, _, _, _, clock = _make(script, breakers=breakers)
+        with pytest.raises(ProviderUnavailable):
+            await rp.generate(MSG, plan=_plan(clock))
+    rp, primary, _, _, clock = _make([ProviderUnavailable("x"), OK], breakers=breakers)
     with pytest.raises(ProviderUnavailable):
-        await rp.generate(MSG, plan=_plan(clock))
-    rp2, _, _, _, _ = _make([ProviderUnavailable("x")] * 2, clock=clock, breakers=breakers)
-    with pytest.raises(ProviderUnavailable):
-        await rp2.generate(MSG, plan=_plan(clock))  # the 5th failure opens it: no 3rd try
-    assert breakers["openai"].state == "open"
-    assert breakers["openai"].retry_after() == pytest.approx(rs.BREAKER_COOLDOWN_S)
-    # While open, calls fail fast without reaching the provider and go to the fallback
-    rp3, primary3, fallback3, _, _ = _make([OK], [OK], clock=clock, breakers=breakers)
-    assert (await rp3.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
-    assert primary3.calls == [] and len(fallback3.calls) == 1
+        await rp.generate(MSG, plan=_plan(clock))  # the 5th failure opens it: no retry
+    assert breakers["openai"].state == "open" and len(primary.calls) == 1
+    # The next call is the trial: no wait (R24, E097 #8); it answers, so the breaker closes
+    rp, primary, _, _, clock = _make([OK], breakers=breakers)
+    assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
+    assert breakers["openai"].state == "closed" and len(primary.calls) == 1
+
+
+async def test_while_the_trial_runs_other_calls_fail_fast_and_go_to_the_fallback():
+    breakers = Breakers()
+    for _ in range(5):
+        breakers["openai"].record_failure()
+    assert breakers["openai"].allow()  # another request's trial
+    rp, primary, fallback, _, clock = _make([OK], [OK], breakers=breakers)
+    assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
+    assert primary.calls == [] and len(fallback.calls) == 1
 
 
 async def test_a_few_bad_calls_among_many_good_ones_dont_open_the_breaker():
     # 1% of healthy calls pass p99: at 350 calls a minute that is 3-4 slow calls
-    clock = Clock()
-    breaker = Breakers(clock)["openai"]
+    breaker = Breakers()["openai"]
     for i in range(350):
         breaker.record_failure() if i % 50 == 0 else breaker.record_success()
-        clock.now += 60 / 350
     for _ in range(4):
         breaker.record_failure()
     assert breaker.state == "closed"
 
 
-async def test_bad_calls_open_the_breaker_once_they_are_half():
-    clock = Clock()
-    breaker = Breakers(clock)["openai"]
-    for _ in range(6):
-        breaker.record_success()
-    for _ in range(5):
+async def test_a_good_call_starts_the_count_again():
+    breaker = Breakers()["openai"]
+    for _ in range(4):
         breaker.record_failure()
-    assert breaker.state == "closed"  # 5 of 11
+    breaker.record_success()
+    for _ in range(4):
+        breaker.record_failure()
+    assert breaker.state == "closed"
     breaker.record_failure()
-    assert breaker.state == "open"  # 6 of 12
+    assert breaker.state == "open"
 
 
 async def test_a_slow_success_counts_as_bad():
-    breakers = Breakers(time.monotonic)
+    breakers = Breakers()
     speed = Speed(p50=0.01, p90=10, p95=0.02, p99=0.05)
     rp, _, _, _, clock = _make([Slow(0.06, OK)] * 5, breakers=breakers, real_time=True)
     for _ in range(5):
@@ -466,16 +485,16 @@ async def test_a_slow_success_counts_as_bad():
 
 async def test_our_own_short_deadlines_dont_count_against_the_provider():
     # Live, 28 Oct 2026: five calls cut at 0.5-3 s deadlines opened the breaker
-    breakers = Breakers(time.monotonic)
+    breakers = Breakers()
     rp, _, _, _, clock = _make([Slow(1, OK)] * 6, breakers=breakers, real_time=True)
     for _ in range(6):
         with pytest.raises(ProviderTimeout):
             await rp.generate(MSG, plan=_plan(clock, left=0.05, speed=FAST))
-    assert breakers["openai"].state == "closed" and not breakers["openai"].calls
+    assert breakers["openai"].state == "closed" and breakers["openai"].bad_in_a_row == 0
 
 
 async def test_a_timeout_after_the_p99_counts_as_bad():
-    breakers = Breakers(time.monotonic)
+    breakers = Breakers()
     speed = Speed(p50=0.01, p90=10, p95=0.01, p99=0.04)
     rp, _, _, _, clock = _make([Slow(1, OK)] * 5, breakers=breakers, real_time=True)
     for _ in range(5):
@@ -484,82 +503,63 @@ async def test_a_timeout_after_the_p99_counts_as_bad():
     assert breakers["openai"].state == "open"
 
 
-async def test_spread_out_failures_do_not_open_the_breaker():
-    clock = Clock()
-    breaker = Breakers(clock)["openai"]
-    for _ in range(10):
-        breaker.record_failure()
-        clock.now += 20  # never 5 within 60 s
-    assert breaker.state == "closed"
-
-
-async def test_half_open_after_thirty_seconds_then_close_or_reopen():
-    clock = Clock()
-    breaker = Breakers(clock)["openai"]
+async def test_one_trial_at_a_time_then_close_or_reopen():
+    breaker = Breakers()["openai"]
     for _ in range(5):
         breaker.record_failure()
-    assert breaker.state == "open" and not breaker.allow()
-    clock.now += 29
-    assert not breaker.allow() and breaker.retry_after() == pytest.approx(1)
-    clock.now += 1
+    assert breaker.state == "open" and not breaker.refusing()  # admission lets one in
     assert breaker.allow() and breaker.state == "half_open"
-    assert breaker.retry_after() is None  # admission lets the trial request in
-    assert not breaker.allow()  # only one trial at a time
+    assert breaker.refusing() and not breaker.allow()  # only one trial at a time
     breaker.record_failure()
     assert breaker.state == "open"
-    clock.now += 30
     assert breaker.allow()
     breaker.record_success()
-    assert breaker.state == "closed" and breaker.allow()
+    assert breaker.state == "closed" and breaker.allow() and not breaker.refusing()
 
 
 async def test_half_open_trial_succeeds_through_the_provider():
-    clock = Clock()
-    breakers = Breakers(clock)
+    breakers = Breakers()
     for _ in range(5):
         breakers["openai"].record_failure()
-    clock.now += 30
-    rp, _, _, _, _ = _make([OK], clock=clock, breakers=breakers)
+    rp, _, _, _, clock = _make([OK], breakers=breakers)
     assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
     assert breakers["openai"].state == "closed"
 
 
 async def test_a_trial_that_never_ran_lets_the_next_call_try():
-    clock = Clock()
-    breakers = Breakers(clock)
+    breakers = Breakers()
     for _ in range(5):
         breakers["openai"].record_failure()
-    clock.now += 30
-    rp, primary, _, _, _ = _make([OK], clock=clock, breakers=breakers)
+    rp, primary, _, _, clock = _make([OK], breakers=breakers)
     with pytest.raises(OverBudget):
         await rp.generate(MSG, plan=_plan(clock, meter=Meter(room=0)))
-    assert primary.calls == [] and breakers["openai"].state == "half_open"
+    assert primary.calls == [] and breakers["openai"].state == "open"
     assert (await rp.generate(MSG, plan=_plan(clock))).parsed == OK.parsed
     assert breakers["openai"].state == "closed"
 
 
 async def test_breakers_are_per_provider():
-    clock = Clock()
-    breakers = Breakers(clock)
+    breakers = Breakers()
     for _ in range(5):
         breakers["openai"].record_failure()
     assert breakers["openai"].state == "open" and breakers["second"].state == "closed"
 
 
-# --- Streaming calls: silence rules and first-output backups (Part E #35) ---
-# Real time, small limits: no output for 0.2 s, or a 0.1 s gap once writing, is a stall
+# --- Streaming calls: the header wait, the gap rule and header backups (Part E #35, D100) ---
+# Real time, small limits: no headers for 0.2 s, or a 0.1 s gap between events after
+# them, is a stall
 
 STREAM_SPEED = Speed(p50=0.05, p90=1.0, p95=0.15, p99=0.3, first_p90=0.1)
 # Backups only after the stall limit, so a stall is seen as a stall
 NO_BACKUP = Speed(p50=0.05, p90=1.0, p95=0.15, p99=0.3, first_p90=10.0)
 
 
-def _streaming(script, breakers=None, backups=None, stall_first_s=0.2):
-    primary = FakeProvider(list(script), name="openai", streams=True)
+def _streaming(script, breakers=None, backups=None, stall_first_s=0.2, request_id=None):
+    primary = FakeProvider(list(script), name="openai", streams=True, request_id=request_id)
     rp = ResilientProvider(
         Route(primary, GenerateOptions(model="m", max_output_tokens=100)), None,
         breakers or Breakers(), scheduler=FairScheduler(SLOTS, global_slots=24),
-        backups=backups, jitter=lambda: 0.0, stall_first_s=stall_first_s, stall_gap_s=0.1)
+        backups=backups, stall_first_s=stall_first_s, stall_gap_s=0.1)
     return rp, primary
 
 
@@ -577,14 +577,17 @@ async def test_a_long_reply_that_keeps_writing_is_not_cut():
 
 async def test_a_long_streaming_reply_is_healthy_for_the_breaker():
     breakers = Breakers()
+    for _ in range(4):
+        breakers["openai"].record_failure()
     rp, _ = _streaming([Stream((0.03,) * 15, OK)], breakers=breakers)
     await rp.generate(MSG, plan=_stream_plan())
-    assert list(breakers["openai"].calls)[-1][1] is False  # not bad, though past p99
+    assert breakers["openai"].bad_in_a_row == 0  # good, though past p99
 
 
-async def test_no_first_output_is_a_stall_and_is_retried():
+async def test_no_headers_is_a_stall_and_is_retried():
     meter = Meter()
-    rp, primary = _streaming([Stream((), OK, silent=5), Stream((0.01,), OK)])
+    rp, primary = _streaming([Stream((), OK, silent=5), Stream((0.01,), OK)],
+                             request_id="req")
     began = time.monotonic()
     result = await rp.generate(MSG, plan=_stream_plan(meter=meter, speed=NO_BACKUP))
     assert result.parsed == OK.parsed and len(primary.calls) == 2
@@ -592,61 +595,83 @@ async def test_no_first_output_is_a_stall_and_is_retried():
     assert meter.ends() == ["keep", "settle"]  # the stalled call's usage is unknown
 
 
-async def test_output_that_stops_is_a_stall():
-    rp, primary = _streaming([Stream((0.02, 0.02, 5.0), OK)] * 3)
-    with pytest.raises(ProviderStalled, match="output stopped"):
+async def test_events_that_stop_are_a_stall():
+    rp, primary = _streaming([Stream((0.02, 0.02, 5.0), OK)] * 2)
+    with pytest.raises(ProviderStalled, match="events stopped"):
         await rp.generate(MSG, plan=_stream_plan(left=1.5, speed=NO_BACKUP))
     assert rp._scheduler.in_use("openai") == 0
 
 
+async def test_after_the_headers_the_gap_rule_applies_before_any_output():
+    # Headers at once, then nothing: a call that answered and went quiet stalls at the
+    # gap (0.1 s), not at the header wait (2 s)
+    rp, _ = _streaming([Stream((5.0,), OK)] * 2, stall_first_s=2.0, request_id="req")
+    began = time.monotonic()
+    with pytest.raises(ProviderStalled, match="events stopped"):
+        await rp.generate(MSG, plan=_stream_plan(speed=NO_BACKUP))
+    assert time.monotonic() - began < 1.0
+
+
 async def test_a_stall_is_bad_for_the_breaker():
     breakers = Breakers()
-    rp, _ = _streaming([Stream((), OK, silent=5)] * 3, breakers=breakers)
+    rp, _ = _streaming([Stream((), OK, silent=5)] * 2, breakers=breakers)
     with pytest.raises(ProviderStalled):
         await rp.generate(MSG, plan=_stream_plan(left=0.6, speed=NO_BACKUP))
-    assert sum(bad for _, bad in breakers["openai"].calls) >= 1
+    assert breakers["openai"].bad_in_a_row >= 1
 
 
-async def test_the_deadline_cuts_a_writing_call_without_blaming_the_provider():
+async def test_the_deadline_never_cuts_a_call_that_has_answered():
+    """E097 #6: a reply still writing at its deadline finishes."""
     breakers = Breakers()
-    rp, _ = _streaming([Stream((0.03,) * 100, OK)], breakers=breakers)
-    with pytest.raises(ProviderTimeout):
-        await rp.generate(MSG, plan=_stream_plan(left=0.5))
-    assert list(breakers["openai"].calls) == []  # neither good nor bad
+    rp, primary = _streaming([Stream((0.03,) * 30, OK)], breakers=breakers)
+    result = await rp.generate(MSG, plan=_stream_plan(left=0.3))
+    assert result.parsed == OK.parsed and len(primary.calls) == 1
+
+
+async def test_the_deadline_ends_the_wait_for_headers_without_blaming_the_provider():
+    breakers = Breakers()
+    rp, _ = _streaming([Stream((), OK, silent=5)], breakers=breakers, stall_first_s=2.0)
+    began = time.monotonic()
+    with pytest.raises(ProviderTimeout) as caught:
+        await rp.generate(MSG, plan=_stream_plan(left=0.1, speed=NO_BACKUP))
+    assert caught.value.cause == "deadline_waiting" and time.monotonic() - began < 1.0
+    assert breakers["openai"].bad_in_a_row == 0 and breakers["openai"].state == "closed"
 
 
 async def test_a_slow_start_gets_a_backup_call():
-    # No output by first_p90 (0.1 s): the backup (from 0.1 s) beats the primary (1.05 s). A
+    # No headers by first_p90 (0.1 s): the backup (from 0.1 s) beats the primary (1.05 s). A
     # stall limit of 2 s keeps the primary a slow start, not a stall, with room for a slow
     # machine between the two
     rp, primary = _streaming([Stream((0.05,), OK, silent=1.0), Stream((0.01,), BACKUP_OK)],
-                             stall_first_s=2.0)
+                             stall_first_s=2.0, request_id="req")
     began = time.monotonic()
     result = await rp.generate(MSG, plan=_stream_plan())
     assert result.parsed == BACKUP_OK.parsed and len(primary.calls) == 2
     assert time.monotonic() - began < 0.6
 
 
-async def test_events_without_output_do_not_keep_a_call_alive():
-    # Keep-alive events every 0.05 s, but no reply text: stalled at 0.2 s
-    rp, _ = _streaming([Stream((0.05,) * 20, OK, output=False)] * 3)
-    with pytest.raises(ProviderStalled, match="no output"):
-        await rp.generate(MSG, plan=_stream_plan(left=0.6, speed=NO_BACKUP))
+async def test_events_without_output_keep_a_call_alive():
+    # D100: after the headers events keep coming while the model thinks; any event counts
+    rp, primary = _streaming([Stream((0.05,) * 20, OK, output=False)])
+    result = await rp.generate(MSG, plan=_stream_plan(speed=NO_BACKUP))
+    assert result.parsed == OK.parsed and len(primary.calls) == 1
 
 
-async def test_a_call_that_is_writing_gets_no_backup():
-    # Writing from 0.05 s, finishing at 0.5 s: past the first_p90, but on its way
-    rp, primary = _streaming([Stream((0.05,) + (0.05,) * 9, OK), BACKUP_OK])
+async def test_a_call_that_has_answered_gets_no_backup():
+    # Headers at once, first event at 0.08 s, finishing at 0.5 s: past the first_p90, but
+    # on its way
+    rp, primary = _streaming([Stream((0.08,) + (0.05,) * 9, OK), BACKUP_OK], request_id="req")
     result = await rp.generate(MSG, plan=_stream_plan())
     assert result.parsed == OK.parsed and len(primary.calls) == 1
 
 
-async def test_backups_learn_the_time_to_first_output():
+async def test_backups_learn_the_time_to_the_headers():
     backups = Backups()
-    rp, _ = _streaming([Stream((0.05,) + (0.02,) * 10, OK)], backups=backups)
+    rp, _ = _streaming([Stream((0.08,) + (0.02,) * 5, OK, silent=0.03)], backups=backups,
+                       request_id="req")
     await rp.generate(MSG, plan=_stream_plan(kind="physical"))
     (sample,) = backups._times["physical"]
-    assert 0.05 <= sample < 0.1  # the first output, not the 0.25 s total
+    assert 0.03 <= sample < 0.1  # the headers, not the first event (0.11 s) or the end
 
 
 async def test_the_streaming_threshold_falls_back_to_the_p90():
@@ -659,20 +684,20 @@ async def test_the_streaming_threshold_falls_back_to_the_p90():
 
 
 async def test_an_account_failure_opens_the_breaker_at_once_and_alerts(caplog):
-    clock = Clock()
-    breakers = Breakers(clock)
-    rp, primary, _, sleeps, _ = _make([AccountFailure("no credit", "openai", status=429), OK],
-                                      clock=clock, breakers=breakers)
+    breakers = Breakers()
+    rp, primary, _, sleeps, clock = _make(
+        [AccountFailure("no credit", "openai", status=429), OK], breakers=breakers)
     with caplog.at_level("ERROR"), pytest.raises(AccountFailure):
         await rp.generate(MSG, plan=_plan(clock))
     assert len(primary.calls) == 1 and sleeps == []  # not retried
     breaker = breakers["openai"]
     assert (breaker.state, breaker.account) == ("open", True)
-    assert breaker.retry_after() == pytest.approx(rs.ACCOUNT_COOLDOWN_S)
     assert [r.message for r in caplog.records if "ALERT" in r.message] == [
-        "ALERT provider_account: openai refused our account (key or credit); calls to it "
-        "stop for 300 s"]
-    # While open, a call fails fast as an account failure, so the person is told so
+        "ALERT provider_account: openai refused our account (key or credit); each request "
+        "tries it once until it answers"]
+    # While another request's trial runs, a call fails fast as an account failure, so the
+    # person is told so
+    assert breaker.allow()
     rp2, primary2, _, _, _ = _make([OK], clock=clock, breakers=breakers)
     with pytest.raises(AccountFailure) as caught:
         await rp2.generate(MSG, plan=_plan(clock))
@@ -686,21 +711,16 @@ async def test_an_account_failure_still_tries_the_fallback():
     assert len(primary.calls) == 1 and len(fallback.calls) == 1
 
 
-async def test_after_its_cooldown_a_good_trial_closes_an_account_breaker(caplog):
-    clock = Clock()
-    breakers = Breakers(clock)
-    breaker = breakers["openai"]
+async def test_the_next_call_is_an_account_breakers_trial_and_a_good_one_closes_it(caplog):
+    breaker = Breakers()["openai"]
     with caplog.at_level("ERROR"):
         breaker.trip_account("openai")
         breaker.trip_account("openai")  # already open: one alert, not two
     assert sum("ALERT" in r.message for r in caplog.records) == 1
-    clock.now += rs.BREAKER_COOLDOWN_S
-    assert breaker.allow() is False  # not after the usual 30 s
-    clock.now += rs.ACCOUNT_COOLDOWN_S
-    assert breaker.allow() is True
+    assert breaker.allow() is True  # a fixed key or a top-up is seen at the next request
     breaker.record_success()
     assert (breaker.state, breaker.account) == ("closed", False)
-    assert breaker.retry_after() is None
+    assert not breaker.refusing()
 
 
 async def test_the_fake_runs_a_slow_step_inside_a_streamed_one():

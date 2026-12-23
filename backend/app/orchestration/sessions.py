@@ -27,7 +27,7 @@ from .principal import client_ip, csrf_token, ip_key, ip_new_sessions_key, ip_re
 log = logging.getLogger(__name__)
 
 SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-TURNSTILE_TIMEOUT_S = 5.0
+TURNSTILE_TIMEOUT_S = 5.0  # clock: turnstile
 TURNSTILE_TOKEN_MAX = 2048  # Cloudflare's documented maximum token length
 NEW_SESSION_WINDOW = timedelta(hours=1)  # C.12: 10 new guest sessions per IP key per hour
 

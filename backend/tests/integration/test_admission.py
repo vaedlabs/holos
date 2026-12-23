@@ -205,37 +205,36 @@ async def test_over_the_global_in_flight_cap_is_503(store, async_engine, other):
 
 async def test_an_account_failure_refuses_with_its_own_message(store, async_engine):
     """Failure library (Part E #55): a rejected key or no credit isn't 'busy'."""
-    clock = [0.0]
-    breaker = Breakers(lambda: clock[0])["openai"]
+    breaker = Breakers()["openai"]
     breaker.trip_account("openai")
+    assert breaker.allow()  # another request's trial call is asking the provider
     with pytest.raises(ApiError) as caught:
         await admit(await guest(store), uuid.uuid4(), store, breaker=breaker)
     error = caught.value
-    assert (error.status, error.code, error.retry_after) == (503, "service_unavailable", 300)
+    assert (error.status, error.code, error.retry_after) == (503, "service_unavailable", 5)
     assert error.message == ("Holos can't reach its AI service right now. "
                              "Please try again later.")
     assert await leases(async_engine) == set()
 
 
-async def test_an_open_provider_breaker_is_503_until_its_trial_call(store, async_engine):
-    clock = [0.0]
-    breaker = Breakers(lambda: clock[0])["openai"]
+async def test_an_open_provider_breaker_is_503_while_its_trial_call_runs(store, async_engine):
+    """R24, E097 #8: counts, not a cooldown. The next request after the breaker opens
+    makes the trial call; while it runs, others are refused at once."""
+    breaker = Breakers()["openai"]
     for _ in range(5):
         breaker.record_failure()
     me = await guest(store)
+    held = await admit(me, uuid.uuid4(), store, breaker=breaker)  # the trial's request
+    await held.release()
+    assert breaker.allow()  # its trial call starts
+    counted = await counts(async_engine)
     with pytest.raises(ApiError) as caught:
         await admit(me, uuid.uuid4(), store, breaker=breaker)
     error = caught.value
-    assert (error.status, error.code, error.retry_after) == (503, "server_busy", 30)
+    assert (error.status, error.code, error.retry_after) == (503, "server_busy", 5)
     # Refused before anything was taken
-    assert await leases(async_engine) == set() and await counts(async_engine) == {}
-    clock[0] = 29.2
-    with pytest.raises(ApiError) as caught:
-        await admit(me, uuid.uuid4(), store, breaker=breaker)
-    assert caught.value.retry_after == 1
-    # Half-open: the request that makes the trial call is admitted
-    clock[0] = 30
-    breaker.allow()
+    assert await leases(async_engine) == set() and await counts(async_engine) == counted
+    breaker.record_success()  # the trial answered
     held = await admit(me, uuid.uuid4(), store, breaker=breaker)
     await held.release()
 
@@ -691,8 +690,6 @@ async def test_an_unreachable_database_costs_one_request_half_a_second_at_most(
             calls.append(1)
             await asyncio.sleep(3600)
 
-    clock = [1000.0]
-    monkeypatch.setattr(flood, "_clock", lambda: clock[0])
     app = FastAPI()
 
     @app.get("/ping")
@@ -704,15 +701,13 @@ async def test_an_unreachable_database_costs_one_request_half_a_second_at_most(
         started = time.perf_counter()
         assert (await c.get("/ping")).status_code == 200
         assert time.perf_counter() - started < 1.0
+        # No skip window (R24): each request checks again, each within the check's limit
+        monkeypatch.setattr(flood, "CHECK_TIMEOUT_S", 0.05)
         started = time.perf_counter()
         for _ in range(5):
             assert (await c.get("/ping")).status_code == 200
-        # Skipped: the store is called once (below); under 1 s, against its 3,600 s hang
-        assert time.perf_counter() - started < 1.0
-        assert len(calls) == 1
-        clock[0] += flood.SKIP_AFTER_FAILURE_S + 0.1  # 5 s later the check runs again
-        await c.get("/ping")
-        assert len(calls) == 2
+        assert time.perf_counter() - started < 1.0  # against the store's 3,600 s hang
+        assert len(calls) == 6
 
 
 async def test_every_response_says_nosniff(store):

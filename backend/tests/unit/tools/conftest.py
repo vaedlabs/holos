@@ -47,14 +47,6 @@ class FakeStore:
         self.settled.append(credits)
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-
 @pytest.fixture
 def ctx():
     return ToolContext(mode="guest", trace_id="t1", search_keys=["k"])

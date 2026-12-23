@@ -19,7 +19,7 @@ from app.agents.mental import MentalAgent
 from app.agents.nutrition import NutritionAgent
 from app.agents.physical import PhysicalAgent
 from app.config.speeds import Speed
-from app.orchestration import composer, coordinator, router, stream, worker
+from app.orchestration import coordinator, router, stream, worker
 from app.orchestration.principal import csrf_token
 from app.orchestration.router import Router
 from app.orchestration.services import (
@@ -47,11 +47,11 @@ DEADLINE_GAP_S = 1.0
 TIMES = {
     coordinator: ("ROUTING_DEADLINE_S", "AGENT_DEADLINE_S", "REQUEST_DEADLINE_S",
                   "LOGGED_NOTE_S", "READER_S"),
-    composer: ("STILL_WORKING_S",),
     # A worker's death is its lock's release, not a time (R24): nothing to scale. A live
     # worker once looked dead here when its heartbeat age was scaled to 0.4 s (seed 131)
     stream: ("PING_S",),
-    resilient_module: ("TIMEOUT_OVERSHOOT_S", "BASE_DELAY_S", "MAX_DELAY_S"),
+    # Retries go at once (R24): no backoff of ours to scale
+    resilient_module: ("TIMEOUT_OVERSHOOT_S",),
     router: ("TIMEOUT_OVERSHOOT_S",),
 }
 SPEEDS = {coordinator: ("ROUTER", "SUMMARY", "LOGGED_NOTE", "READER")}

@@ -36,7 +36,6 @@ from app.dependencies import (
     get_state_store,
     get_stream_store,
 )
-from app.orchestration import composer as composer_module
 from app.orchestration import coordinator, worker
 from app.orchestration.budget import spend_keys
 from app.orchestration.principal import csrf_token
@@ -799,35 +798,13 @@ async def test_a_job_that_ends_within_the_grace_is_not_cut_off(store, async_engi
     assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "busy"
 
 
-async def test_a_long_request_says_it_is_still_working(store, async_engine, monkeypatch):
-    monkeypatch.setattr(composer_module, "STILL_WORKING_S", 0.1)
-    models = Models(router=[_route("physical")], physical=[Slow(0.35, _physical("plank"))])
+async def test_a_retried_coach_call_says_it_is_still_working(store, async_engine):
+    """E097 #4: the step goes when the retry starts, not after a quiet spell."""
+    models = Models(router=[_route("physical")],
+                    physical=[ProviderUnavailable("503", "openai"), _physical("plank")])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))
-    assert "step:still_working" in _names(events)
-
-
-async def test_a_failed_helper_never_keeps_the_lease_or_the_trace(store, async_engine,
-                                                                  monkeypatch):
-    """CI, break suite seed 79: the still_working task died with StreamEnded, and the
-    cleanup that awaited it stopped before freeing the lease and writing the trace."""
-    async def broken(self):
-        raise composer_module.StreamEnded("still_working after the end")
-
-    monkeypatch.setattr(composer_module.Composer, "still_working", broken)
-    models = Models(router=[_route("physical")], physical=[_physical("plank")])
-    events = _events(await _post(_app(store, async_engine, models), await guest(store),
-                                 _payload()))
-    await _settled()
-    assert _names(events)[-1] == "done"
-    assert await sql(async_engine, "SELECT count(*) FROM inflight_leases") == [(0,)]
-    trace_id = events[-1][1]["trace_id"]
-    for _ in range(100):  # written after the response
-        if await sql(async_engine, "SELECT 1 FROM traces WHERE trace_id = :t", t=trace_id):
-            break
-        await asyncio.sleep(0.02)
-    else:
-        raise AssertionError("no trace stored")
+    assert "step:still_working" in _names(events) and _names(events)[-1] == "done"
 
 
 def test_the_crisis_note_is_guidance_for_the_coach_only():

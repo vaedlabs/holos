@@ -79,7 +79,9 @@ class GenerateOptions:
     model: str
     max_output_tokens: int  # reply cap plus any reasoning allowance (C.9)
     reasoning: Reasoning = "none"
-    timeout_s: float = 25.0
+    # The time the call is given: a non-streaming call's total; a streaming call's
+    # header wait ends at it, and nothing once it answers (E097 #6)
+    timeout_s: float = 25.0  # clock: model_non_streaming_total
 
 
 @dataclass(frozen=True)
@@ -141,20 +143,20 @@ class ProviderUnavailable(ProviderError):
 
 
 class ProviderTimeout(ProviderError):
-    """The HTTP client's timeout, or our deadline (cause deadline_waiting or
-    deadline_writing, or no_time_left before sending)."""
+    """The HTTP client's connect limit, or our deadline before the call answered (cause
+    deadline_waiting, or no_time_left before sending)."""
 
     retryable = True
     cause = "provider_timeout"
 
 
 class ProviderStalled(ProviderError):
-    """A streaming call went silent: no output within its first-output limit, or no new
-    output within the gap limit once writing (Part E #35). Retryable; bad for the
-    breaker. Cause no_first_output or output_stopped."""
+    """A streaming call went silent: no response headers within their limit, or no event
+    within the gap limit after them (Part E #35, D100). Retryable; bad for the breaker.
+    Cause no_headers or output_stopped."""
 
     retryable = True
-    cause = "no_first_output"
+    cause = "no_headers"
 
 
 class BadRequest(ProviderError):

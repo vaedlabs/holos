@@ -29,9 +29,10 @@ class Slow:
 
 @dataclass(frozen=True)
 class Stream:
-    """A streamed step: for each gap, sleep it, then report one event; then the step
-    happens. `silent` sleeps before the first event and reports nothing. output=False:
-    the events only say the stream is alive (no reply text)."""
+    """A streamed step: `silent` sleeps before the response headers (reported to `opened`
+    after it, with the provider's request_id); then for each gap, sleep it and report one
+    event; then the step happens. output=False: the events only say the stream is alive
+    (no reply text)."""
 
     gaps: tuple[float, ...]
     step: "Step"
@@ -79,21 +80,27 @@ class FakeProvider:
         call = FakeCall(list(messages), options, system, tools, schema)
         if self.respond is None:
             self.calls.append(call)
-        if opened is not None and self.request_id is not None:
-            opened(self.request_id)
-        if self.delay_s:
-            await asyncio.sleep(self.delay_s)
+
+        def headers() -> None:
+            if opened is not None and self.request_id is not None:
+                opened(self.request_id)
+
         if self.respond is not None:
             step = self.respond(call)
         elif not self.script:
             raise AssertionError(f"FakeProvider {self.name!r} has no scripted step left")
         else:
             step = self.script.pop(0)
+        if not isinstance(step, Stream):
+            headers()
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
         while isinstance(step, Slow | Stream):
             if isinstance(step, Slow):
                 await asyncio.sleep(step.seconds)
             else:
                 await asyncio.sleep(step.silent)
+                headers()
                 for gap in step.gaps:
                     await asyncio.sleep(gap)
                     if progress is not None:

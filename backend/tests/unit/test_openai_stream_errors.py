@@ -132,3 +132,20 @@ async def test_a_failed_response_event_is_mapped_like_an_error_event(code, error
         await _generate(_provider(_sse(CREATED, failed)))
     assert caught.value.request_id == "req_abc"
     assert caught.value.retryable == (error is ProviderUnavailable)
+
+
+async def test_every_call_passes_its_own_connect_limit_and_no_other():
+    """R24, E097 #6: the SDK's hidden 600 s never applies, and nothing but the connect
+    limit ends a call at the HTTP layer (the ResilientProvider's rules do the rest)."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, content=_sse(CREATED), headers={
+            "content-type": "text/event-stream"})
+
+    provider = OpenAIProvider("test-key", http_client=httpx.AsyncClient(
+        transport=httpx.MockTransport(handler)))
+    with pytest.raises(ProviderUnavailable):  # the stream ends without a reply
+        await _generate(provider)
+    assert seen == [{"connect": 5.0, "read": None, "write": None, "pool": None}]

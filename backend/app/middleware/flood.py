@@ -8,13 +8,13 @@ reached the request goes on: the crisis stream (stage 3) needs no database and
 must not fail with it, and every later stage that needs the database fails on
 its own. The check has its own short deadline, because an unreachable database
 (not a refused one) holds a connection attempt for the OS's TCP timeout (75 s
-measured on macOS), and after a failure the check is skipped for a few seconds,
-so during an outage no request waits for it at all.
+measured on macOS). After a failure the next request checks again: a skip window
+would be a guess at when the database is back (R24); during an outage a request waits
+at most the check's deadline for it.
 """
 
 import asyncio
 import logging
-import time
 from collections.abc import Callable
 
 from starlette.requests import Request
@@ -29,9 +29,7 @@ from app.orchestration.principal import client_ip, ip_key
 log = logging.getLogger(__name__)
 
 EXEMPT_PATHS = frozenset({"/health", "/ready"})  # a host checks these often, from one IP
-CHECK_TIMEOUT_S = 0.5  # a healthy check takes ~2 ms (p95 3 ms on the dev DB)
-SKIP_AFTER_FAILURE_S = 5.0
-_clock = time.monotonic  # tests move this one, not the event loop's clock
+CHECK_TIMEOUT_S = 0.5  # clock: flood_check; a healthy check takes ~2 ms (p95 3 ms on the dev DB)
 
 
 def flood_key(key: str) -> str:
@@ -48,13 +46,9 @@ class FloodLimit:
         self.app = app
         self._store = store
         self._settings = settings
-        self._skip_until = 0.0  # _clock() before which the check is skipped
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in EXEMPT_PATHS:
-            await self.app(scope, receive, send)
-            return
-        if _clock() < self._skip_until:
             await self.app(scope, receive, send)
             return
         settings = self._settings()
@@ -65,9 +59,8 @@ class FloodLimit:
                                        limits.FLOOD_REQUESTS_PER_MINUTE),
                 CHECK_TIMEOUT_S)
         except Exception as exc:  # includes the timeout
-            self._skip_until = _clock() + SKIP_AFTER_FAILURE_S
-            log.error("flood counter unavailable, requests let through for %.0f s: %s",
-                      SKIP_AFTER_FAILURE_S, type(exc).__name__)
+            log.error("flood counter unavailable, request let through: %s",
+                      type(exc).__name__)
             await self.app(scope, receive, send)
             return
         if not rate.allowed:

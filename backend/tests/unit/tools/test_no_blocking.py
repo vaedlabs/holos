@@ -12,7 +12,7 @@ import pytest
 
 from app.agents.tools import AGENT_TOOLS, Tool, ToolContext, WebSearch
 
-from .conftest import Clock, FakeSearchClient, FakeStore
+from .conftest import FakeSearchClient, FakeStore
 from .test_write_and_read_tools import WRITES
 
 pytestmark = pytest.mark.unit
@@ -33,7 +33,7 @@ def _slow_steps(caplog, coro_factory) -> list[str]:
 
 
 async def _run_every_tool():
-    service = WebSearch(FakeSearchClient(delay=0.01), FakeStore(), Clock())
+    service = WebSearch(FakeSearchClient(delay=0.01), FakeStore())
     ctx = ToolContext(mode="guest", trace_id="t", search=service, search_keys=["k"])
     await TOOLS["web_search"].run({"query": "q"}, ctx)
     await TOOLS["get_recent_logs"].run({"kind": "workout", "days": 7}, ctx)

@@ -20,9 +20,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config.settings import get_settings
 from app.data import liveness, watch
 
-# Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11)
-ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": 5}
-SYNC_POOL = {"pool_size": 5, "max_overflow": 5, "pool_timeout": 10}
+# Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11).
+# A wait for a free connection (R24, E097 #8): the async chat path waits, bounded by
+# admission's slots and the request deadline; a plain route fails at once ("Holos is
+# busy"), since nothing else would end its wait
+ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": None}  # clock: db_pool
+SYNC_POOL = {"pool_size": 5, "max_overflow": 5, "pool_timeout": 0}  # clock: db_pool
 # Without it, a connection to an unreachable database waits for the OS's TCP
 # timeout (75 s measured); a refused one fails at once either way
 CONNECT_TIMEOUT_S = 5

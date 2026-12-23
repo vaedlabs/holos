@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { rememberSession } from '@/lib/api'
 import { CONTRACT_VERSION, EventParser, INTERRUPTED, retryId, sendChat } from '@/lib/stream'
 
-import { fakeFetch, json, quietNetwork, streamed, wire } from './fake_server'
+import { fakeFetch, json, noHeaders, quietNetwork, streamed, wire } from './fake_server'
 
 const CONTRACTS = path.resolve(__dirname, '../../../contracts')
 const SAMPLES = fs.readdirSync(path.join(CONTRACTS, 'streams')).filter((f) => f.endsWith('.jsonl'))
@@ -30,7 +30,7 @@ const validEvent = ajv.compile(
 const fits = ({ name, data }) => validEvent({ event: name, data })
 
 // Fast enough for tests, in the same shape as the real values
-const FAST = { silenceMs: 50, backoffMs: [1, 1, 1], network: quietNetwork }
+const FAST = { silenceMs: 50, network: quietNetwork }
 const INPUT = { message: 'a leg workout', timezone: 'Asia/Kolkata' }
 const ev = (seq, name, fields = {}) => ({ name, data: { seq, trace_id: 't1', ...fields } })
 const ACCEPTED = ev(0, 'accepted', { contract_version: 1, mode: 'account' })
@@ -175,15 +175,32 @@ describe('sendChat', () => {
     expect(calls[2].payload.client_request_id).not.toBe(calls[0].payload.client_request_id)
   })
 
-  it('gives up after its reconnects as interrupted, keeping the message', async () => {
+  it('a refused reconnect is interrupted at once, keeping the message for a tap', async () => {
     const busy = json(503, { code: 'server_busy', message: 'Holos is busy.' })
-    const { fetchImpl, calls } = fakeFetch([streamed([wire(ACCEPTED)]), busy, busy, busy])
+    const { fetchImpl, calls } = fakeFetch([streamed([wire(ACCEPTED)]), busy, busy])
     const statuses = []
     const result = await sendChat(INPUT, { ...FAST, fetchImpl, onStatus: (s) => statuses.push(s) })
     expect(result).toMatchObject({ outcome: 'error', code: 'interrupted', message: INTERRUPTED,
                                    keepMessage: true })
-    expect(calls).toHaveLength(1 + FAST.backoffMs.length)
-    expect(statuses).toEqual(['reconnecting', 'reconnecting', 'reconnecting'])
+    expect(calls).toHaveLength(2) // no wait of our own and no second try: the person decides
+    expect(statuses).toEqual(['reconnecting'])
+  })
+
+  it('reconnects go on while each brings something new, then stop', async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      streamed([wire(ACCEPTED)]), streamed([wire(TEXT)]), // a drop, then a reconnect with news
+      streamed([]), // one that brought nothing
+    ])
+    const result = await sendChat(INPUT, { ...FAST, fetchImpl })
+    expect(result).toMatchObject({ outcome: 'error', code: 'interrupted' })
+    expect(calls).toHaveLength(3)
+  })
+
+  it('a server that never sends its headers is a quiet stream too', async () => {
+    const { fetchImpl, calls } = fakeFetch([noHeaders(), streamed([ACCEPTED, DONE].map(wire))])
+    const result = await sendChat(INPUT, { ...FAST, fetchImpl })
+    expect(result.outcome).toBe('done')
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET'])
   })
 
   it('an expired answer (410) says so', async () => {

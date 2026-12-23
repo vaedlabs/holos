@@ -13,7 +13,6 @@ in one transaction: the request claim (`chat_requests`), the principal's lease, 
 holds no lease and counts nowhere. Runs before any image is decoded (stage 7).
 """
 
-import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -124,10 +123,11 @@ async def admit(
     trace_id: str | None = None,
     breaker: CircuitBreaker | None = None,
 ) -> Admitted:
-    # The provider is failing: refuse at once rather than start a doomed request (C.13)
-    if breaker is not None and (down_for := breaker.retry_after()) is not None:
+    # The provider is failing and a trial call is asking it: refuse at once rather than
+    # start a doomed request (C.13); the next request after the trial goes (R24)
+    if breaker is not None and breaker.refusing():
         raise _refused("provider_account" if breaker.account else "global_slot",
-                      math.ceil(down_for))
+                       SERVER_BUSY_RETRY_S)
     now = datetime.now(UTC)
     trace_id = trace_id or uuid.uuid4().hex
     keys = spend_keys(principal, now)
