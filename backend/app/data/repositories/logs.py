@@ -24,7 +24,7 @@ class _LogRepository(UserScopedRepository):
     async def recent(self, days: int, limit: int = MAX_RECENT) -> list:
         """Entries from the last `days` days, newest first."""
         date = getattr(self.model, self.date_column)
-        since = datetime.now(UTC) - timedelta(days=days)
+        since = datetime.now(UTC) - timedelta(days=days)  # clock: calendar
         rows = await self._session.scalars(
             select(self.model)
             .where(self.model.user_id == self._user_id, date >= since)

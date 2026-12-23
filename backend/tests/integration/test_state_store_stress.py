@@ -69,7 +69,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
             outcomes[res is not None] += 1
             if res is None:
                 continue
-            await asyncio.sleep(r.random() / 200)
+            await asyncio.sleep(r.random() / 200)  # clock: test_slow_peer
             if r.random() < 0.3:
                 await store.cancel(res)
                 continue
@@ -81,6 +81,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
                 credited[k.key] += used
 
     watcher = asyncio.create_task(monitor())
+    # clock: test_hang_guard
     await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
     running = False
     await watcher
@@ -123,11 +124,12 @@ async def test_leases_never_double_held(store, async_engine, seed, other):
             ip_holders.add(trace)
             if len(ip_holders) > limits.INFLIGHT_PER_GUEST_IP:
                 problems.append(f"{len(ip_holders)} requests on one IP key")
-            await asyncio.sleep(r.random() / 100)
+            await asyncio.sleep(r.random() / 100)  # clock: test_slow_peer
             del holders[principal]
             ip_holders.discard(trace)
             await store.release_lease(principal, trace, ip_key="ipk")
 
+    # clock: test_hang_guard
     await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
     assert problems == [], f"seed {seed}: {problems[:3]}"
     assert acquired > 20  # the run really exercised the leases
@@ -151,12 +153,12 @@ async def test_each_write_commits_once_under_racing_confirms(store, async_engine
 
     async def commit(session, payload):
         commits[payload["n"]] += 1
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # clock: test_slow_peer
         session.add(WorkoutLog(user_id=user_id, notes=str(payload["n"])))
         await session.flush()
         return {"logged": payload["n"]}
 
-    results = await asyncio.wait_for(asyncio.gather(*(
+    results = await asyncio.wait_for(asyncio.gather(*(  # clock: test_hang_guard
         store.confirm_write(w, user_id, allow, commit) for w in writes for _ in range(3)
     )), timeout=60)
     assert all(r.status_code == 200 for r in results)

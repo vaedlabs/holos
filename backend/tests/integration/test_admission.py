@@ -120,7 +120,7 @@ async def not_near_window_end(seconds: int, margin: float = 3.0) -> None:
     """Fixed windows: keep a burst of hits inside one window."""
     left = seconds - time.time() % seconds
     if left < margin:
-        await asyncio.sleep(left + 0.1)
+        await asyncio.sleep(left + 0.1)  # clock: test_timing
 
 
 # --- Leases ---
@@ -291,6 +291,7 @@ async def test_a_frozen_workers_lease_is_free_after_the_request_deadline(store, 
     await admit(me, uuid.uuid4(), store)
     await sql(async_engine, "UPDATE inflight_leases SET worker_key = :w", w=other.key)
     assert (await refused(me, store)).code == "busy"
+    # clock: test_data_time
     await sql(async_engine, "UPDATE inflight_leases SET taken_at = clock_timestamp() - "
               "make_interval(secs => :s)", s=held_s() + 1)
     held = await admit(me, uuid.uuid4(), store)
@@ -336,6 +337,7 @@ async def test_a_refused_request_counts_nowhere(store, async_engine):
 
 async def test_a_counter_refusal_takes_no_lease(store, async_engine):
     me = await guest(store)
+    # clock: test_data_time
     await seed_counter(async_engine, f"{me.principal_key}:minute", timedelta(minutes=1), 6)
     assert (await refused(me, store)).code == "too_fast"
     assert await leases(async_engine) == set()
@@ -360,6 +362,7 @@ async def test_a_guest_session_allows_30_requests(store, async_engine):
 
 async def test_an_account_allows_30_requests_a_day(store, async_engine):
     me = await account(store, async_engine)
+    # clock: test_data_time
     await seed_counter(async_engine, f"{me.principal_key}:requests", timedelta(days=1), 30)
     error = await refused(me, store)
     assert (error.status, error.code) == (429, "cap_reached")
@@ -463,7 +466,7 @@ async def test_the_monthly_budget_says_so(store, async_engine):
     assert (error.status, error.code) == (429, "month_budget_used")
     assert "month" in error.message
     now = datetime.now(UTC)
-    next_month = (now.replace(day=1) + timedelta(days=32)).replace(
+    next_month = (now.replace(day=1) + timedelta(days=32)).replace(  # clock: test_data_time
         day=1, hour=0, minute=0, second=0, microsecond=0)
     assert abs(error.retry_after - (next_month - now).total_seconds()) <= 3
 
@@ -688,7 +691,7 @@ async def test_an_unreachable_database_costs_one_request_half_a_second_at_most(
     class Hanging:
         async def hit_rate(self, *a, **k):
             calls.append(1)
-            await asyncio.sleep(3600)
+            await asyncio.sleep(3600)  # clock: test_slow_peer
 
     app = FastAPI()
 
@@ -892,10 +895,10 @@ async def test_admit_waits_for_a_locked_counter_and_then_goes_on(store, async_en
         await holder.execute(text("SELECT 1 FROM rate_counters WHERE key = :k FOR UPDATE"),
                              {"k": ip_requests_key("ipk-a")})
         task = asyncio.create_task(admit(me, uuid.uuid4(), store))
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.3)  # clock: test_timing
         assert not task.done()  # waiting on the row, not refused
         await holder.rollback()
-    held = await asyncio.wait_for(task, 5)
+    held = await asyncio.wait_for(task, 5)  # clock: test_hang_guard
     assert (await counts(async_engine))[ip_requests_key("ipk-a")] == 2
     await held.release()
 
@@ -945,11 +948,11 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
                              "'ip:net0:%') FROM inflight_leases")
             if rows[0][0] > cap or rows[0][1] > 3:
                 violations.append(f"db rows {rows[0]}")
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(0.005)  # clock: test_poll
 
     async def person(p: Principal) -> None:
         for _ in range(8):
-            await asyncio.sleep(rng.random() * 0.02)
+            await asyncio.sleep(rng.random() * 0.02)  # clock: test_slow_peer
             try:
                 held = await admit(p, uuid.uuid4(), store)
             except ApiError as error:
@@ -960,7 +963,7 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
             active[p.principal_key] = 1
             admitted_by[p.principal_key] = admitted_by.get(p.principal_key, 0) + 1
             check()
-            await asyncio.sleep(0.02 + rng.random() * 0.05)
+            await asyncio.sleep(0.02 + rng.random() * 0.05)  # clock: test_slow_peer
             active[p.principal_key] = 0
             await held.release()
 
@@ -1019,7 +1022,7 @@ async def test_a_connection_in_another_time_zone_counts_against_the_same_rows(st
     await (await admit(me, uuid.uuid4(), store)).release()
     # A zone other than the server's, whatever that is: on a server already in Asia/Kolkata
     # (this Mac's) a fixed Asia/Kolkata would prove nothing
-    server = timedelta(seconds=(await sql(
+    server = timedelta(seconds=(await sql(  # clock: test_data_time
         async_engine, "SELECT EXTRACT(TIMEZONE FROM now())::int"))[0][0])
     zone = next(z for z in ("Asia/Kolkata", "Pacific/Kiritimati")
                 if datetime.now(ZoneInfo(z)).utcoffset() != server)
@@ -1149,18 +1152,18 @@ async def test_a_stream_passes_through_the_middleware_chunk_by_chunk(store):
              "query_string": b"", "root_path": "", "headers": [(b"host", b"testserver")],
              "client": ("203.0.113.7", 5000), "server": ("testserver", 80)}
     task = asyncio.create_task(app(scope, receive, send))
-    start = await asyncio.wait_for(out.get(), 2)
+    start = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
     assert start["type"] == "http.response.start"
     names = [k for k, _ in start["headers"]]
     assert names.count(b"x-content-type-options") == 1  # the route's own, not twice
-    first = await asyncio.wait_for(out.get(), 2)
+    first = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
     assert first["body"] == b"event: accepted\n\n"  # sent while the stream is still open
     assert not task.done()
     sent_second.set()
-    second = await asyncio.wait_for(out.get(), 2)
+    second = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
     assert second["body"] == b"event: done\n\n"
     disconnect.set()
-    await asyncio.wait_for(task, 2)
+    await asyncio.wait_for(task, 2)  # clock: test_hang_guard
 
 
 async def test_lifespan_and_other_scopes_pass_through(store):

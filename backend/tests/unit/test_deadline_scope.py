@@ -27,7 +27,7 @@ def test_a_job_that_finishes_inside_its_deadline_is_not_cancelled_under_uvloop(c
     done, told = [], []
 
     async def quick():
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # clock: test_slow_peer
         done.append(True)
 
     _run(lambda: worker._within_deadline(_job(deadline_in=5), quick, lambda: told.append(1)))

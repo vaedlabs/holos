@@ -76,7 +76,7 @@ class _LateScheduler(FairScheduler):
     """Grants the slot only after the deadline has passed."""
 
     async def acquire(self, provider, principal, start_by=None):
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(0.35)  # clock: test_slow_peer
         self._take(provider, principal)
 
 
@@ -230,6 +230,7 @@ async def test_an_error_names_its_request_id_without_headers():
 async def test_time_waiting_for_a_slot_is_recorded():
     one = FairScheduler({"openai": 1, "second": 1, "tavily": 1}, global_slots=1)
     one._take("openai", "someone")
+    # clock: test_timing
     asyncio.get_running_loop().call_later(0.1, one.release, "openai", "someone")
     trace = await _run([OK], scheduler=one, left=60.0)  # room for the predicted wait
     assert trace.attempts[0].outcome == "ok" and 80 <= trace.attempts[0].queued_ms < 300

@@ -51,12 +51,12 @@ from app.storage.retention import expire_photos
 
 log = logging.getLogger(__name__)
 
-INTERVAL_S = 120
+INTERVAL_S = 120  # clock: jobs_interval
 LOCK_KEY = 0x486F6C6F73  # "Holos": the job's advisory lock
-FAILURE_WINDOW = timedelta(minutes=5)
+FAILURE_WINDOW = timedelta(minutes=5)  # clock: data_rules
 FAILURE_SHARE = 0.10
 FAILURE_MIN_REQUESTS = 10  # below this, one or two failures are not a trend
-ACCOUNT_COUNTERS_KEPT = timedelta(days=1)  # the longest account window (C.12)
+ACCOUNT_COUNTERS_KEPT = timedelta(days=1)  # the longest account window (C.12); clock: data_rules
 
 _GUEST = "(starts_with(key, 'session:') OR starts_with(key, 'ip:'))"
 
@@ -171,12 +171,12 @@ class Jobs:
 
 async def loop(jobs: Jobs, interval_s: float = INTERVAL_S,
                sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
-    while True:
+    while True:  # ends: stop()'s cancel
         try:
             await jobs.run_once()
         except Exception:  # the database is down: try again next time
             log.exception("job run failed")
-        await sleep(interval_s)
+        await sleep(interval_s)  # clock: jobs_interval
 
 
 def start(jobs: Jobs) -> asyncio.Task:

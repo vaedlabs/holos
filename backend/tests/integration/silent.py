@@ -60,7 +60,7 @@ class SilentProxy:
         try:
             while data := await reader.read(65536):
                 while self.frozen or number in self.dropped:
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.01)  # clock: test_slow_peer
                 writer.write(data)
                 await writer.drain()
         finally:

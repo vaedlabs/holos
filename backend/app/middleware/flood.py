@@ -54,7 +54,7 @@ class FloodLimit:
         settings = self._settings()
         key = ip_key(client_ip(Request(scope), settings), settings)
         try:
-            rate = await asyncio.wait_for(
+            rate = await asyncio.wait_for(  # clock: flood_check
                 self._store().hit_rate(flood_key(key), limits.FLOOD_WINDOW,
                                        limits.FLOOD_REQUESTS_PER_MINUTE),
                 CHECK_TIMEOUT_S)

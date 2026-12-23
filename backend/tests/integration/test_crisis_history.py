@@ -109,7 +109,7 @@ async def test_the_turn_is_kept_before_done_so_a_reload_after_done_shows_it(
     real_keep, real_done = chat._keep_crisis_turn, chat.Composer.done
 
     async def slow_keep(*args):
-        await asyncio.sleep(0.2)  # a slow database
+        await asyncio.sleep(0.2)  # a slow database; clock: test_slow_peer
         await real_keep(*args)
         order.append("saved")
 

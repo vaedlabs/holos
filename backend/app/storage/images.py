@@ -32,8 +32,8 @@ FAKE_ROOT = LOCAL_ROOT.with_name("uploads-e2e")
 # (R22), where a clock of Holos's own over the turn or the job used to. boto3's own are 60 s
 # to connect, 60 s to read and several attempts. A photo is at most 5 MB, sent to a store in
 # the database's region: seconds. At most 2 attempts of 5 + 10 s. Values: owner to set
-S3_CONNECT_TIMEOUT_S = 5
-S3_READ_TIMEOUT_S = 10
+S3_CONNECT_TIMEOUT_S = 5  # clock: photo_store
+S3_READ_TIMEOUT_S = 10  # clock: photo_store
 S3_RETRIES = 1  # after the first attempt
 _KEY = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.jpg)?/?")
 
@@ -129,7 +129,7 @@ class S3ImageStore:
 
         def delete() -> int:
             count, token = 0, None
-            while True:
+            while True:  # ends: the last listing page
                 page = self._client.list_objects_v2(
                     Bucket=self._bucket, Prefix=prefix,
                     **({"ContinuationToken": token} if token else {}))
@@ -163,7 +163,7 @@ def s3_client(store):
     import boto3
     from botocore.config import Config
 
-    return boto3.client(
+    return boto3.client(  # clock: photo_store
         "s3", endpoint_url=store.url, aws_access_key_id=store.key,
         aws_secret_access_key=store.secret, region_name=store.region,
         config=Config(connect_timeout=S3_CONNECT_TIMEOUT_S, read_timeout=S3_READ_TIMEOUT_S,

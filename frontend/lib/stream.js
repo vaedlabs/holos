@@ -134,11 +134,11 @@ export async function sendChat(input, {
     let timer
     const quiet = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => current?.abort(), silenceMs)
+      timer = setTimeout(() => current?.abort(), silenceMs)  // clock: browser_silence
     }
     quiet()
     try {
-      while (!terminal) {
+      while (!terminal) {  // ends: a terminal event, the stream's close or browser_silence's abort
         const { done, value } = await reader.read()
         if (done) break
         quiet()
@@ -202,6 +202,7 @@ export async function sendChat(input, {
     // Reconnects (Part E #34): the same request, from the last event seen, at once. Each
     // must bring something new, so the loop ends on a count, not a time (R24)
     let before = null
+    // ends: a count: each reconnect must bring a new event
     while (!terminal && before !== lastSeq) {
       before = lastSeq
       onStatus('reconnecting')

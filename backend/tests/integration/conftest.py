@@ -149,7 +149,7 @@ def clean(migrated):
         )).scalar()
         # Another run on this database, or a leaked transaction, fails here instead of
         # hanging the run
-        conn.execute(text("SET LOCAL lock_timeout = '60s'"))
+        conn.execute(text("SET LOCAL lock_timeout = '60s'"))  # clock: test_scaled_limit
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 

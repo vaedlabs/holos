@@ -114,7 +114,7 @@ async def test_a_long_sentence_is_cut_to_the_events_limit():
 
 async def test_cancelling_the_request_cancels_the_sentence():
     task = asyncio.ensure_future(_note(Slow(5.0, _text("Logged."))))
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.05)  # clock: test_timing
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -20,7 +20,7 @@ class FakeSearchClient:
     async def search(self, query, **kwargs):
         self.calls.append((query, kwargs))
         if self.delay:
-            await asyncio.sleep(self.delay)
+            await asyncio.sleep(self.delay)  # clock: test_slow_peer
         if self.error:
             raise self.error
         return {"results": self.results}

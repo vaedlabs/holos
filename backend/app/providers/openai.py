@@ -150,7 +150,7 @@ class OpenAIProvider:
         """The final Response of a streamed call."""
         async with await self._client.responses.create(**request) as stream:
             opened(stream.response.headers.get("x-request-id"))
-            async for event in stream:
+            async for event in stream:  # ends: the final event, or the stream's close
                 if progress is not None:
                     progress(event.type in OUTPUT_EVENTS)
                 if event.type in FINAL_EVENTS:

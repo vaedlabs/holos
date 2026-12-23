@@ -40,7 +40,7 @@ PART = {"morning": time(9), "afternoon": time(15), "evening": time(18, 30),
         "night": time(21, 30)}
 # A meal said with no time is now while now is within these hours (dinner runs past
 # midnight); a snack is any time
-MEAL_HOURS = {"breakfast": (4, 11), "lunch": (11, 16), "dinner": (17, 26)}
+MEAL_HOURS = {"breakfast": (4, 11), "lunch": (11, 16), "dinner": (17, 26)}  # clock: calendar
 AHEAD = ("Entries can't be logged ahead of time, only something already done or eaten. "
          "Nothing was staged: tell the person, and that they can log it once it's done.")
 TOO_OLD = (f"That is more than {limits.LOG_DATE_BACK.days} days ago, and entries can only "
@@ -78,7 +78,7 @@ def resolve(when: When, meal: str | None, said: datetime, tz: ZoneInfo) -> Resol
             return Resolved(said, guessed=when.day == "today")
         usual = _local(now.date(), USUAL[meal], tz)
         if usual > said:  # breakfast said before it's usual today: yesterday's
-            usual = _local(now.date() - timedelta(days=1), USUAL[meal], tz)
+            usual = _local(now.date() - timedelta(days=1), USUAL[meal], tz)  # clock: calendar
         return _checked(usual, True, said)
     day = _day(when.day or "today", now.date())
     if when.time is None:
@@ -122,10 +122,11 @@ def _day(text: str, today: date) -> date:
     if text == "today":
         return today
     if text == "yesterday":
-        return today - timedelta(days=1)
+        return today - timedelta(days=1)  # clock: calendar
     if text == "tomorrow":  # ahead of now: not logged
-        return today + timedelta(days=1)
+        return today + timedelta(days=1)  # clock: calendar
     if text in WEEKDAYS:  # the last one before today
+        # clock: calendar
         return today - timedelta(days=(today.weekday() - WEEKDAYS.index(text) - 1) % 7 + 1)
     try:
         return date.fromisoformat(text)
@@ -141,7 +142,7 @@ def _unlikely(am: datetime, meal: str | None, tz: ZoneInfo) -> bool:
     """An am reading the person probably didn't mean: outside a main meal's hours (lunch
     at 1:30 am), else between midnight and 5 am (dinner's hours run past midnight)."""
     hour = am.astimezone(tz).hour
-    if meal in MEAL_HOURS:
+    if meal in MEAL_HOURS:  # clock: calendar
         return not _in_hours(meal, am.astimezone(tz))
     return hour < NIGHT_ENDS
 

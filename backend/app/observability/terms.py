@@ -29,7 +29,7 @@ FIELDS = ("conditions", "limitations", "dietary_restrictions")
 ACTIVITY = "activity"
 TERM_MAX = 40
 MIN_PEOPLE = 3
-KEEP_DAYS = 90
+KEEP_DAYS = 90  # clock: data_rules
 
 _UPSERT = text(
     "INSERT INTO unresolved_terms (term, field, day, count) VALUES (:t, :f, current_date, 1) "

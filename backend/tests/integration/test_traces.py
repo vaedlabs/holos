@@ -108,7 +108,7 @@ async def test_a_restart_waits_for_trace_writes(async_engine, monkeypatch):
     real = background.write
 
     async def slow(engine, outcome):
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.3)  # clock: test_slow_peer
         await real(engine, outcome)
 
     monkeypatch.setattr(background, "write", slow)

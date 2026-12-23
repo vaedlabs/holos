@@ -5,14 +5,17 @@
 # status:
 #   kept      a silent stage or the promise to the person: approved, value and case below
 #   rule      time is the product rule itself (how long data or a session lasts)
-#   calendar  date arithmetic on the person's dates, not a wait (exempt from the scan)
+#   calendar  date arithmetic on the person's dates, not a wait
 #   remove    to be replaced by a signal or a count in R24; `by` names the replacement
 #   removed   replaced; `by` names what replaced it (the entry stays as the record)
 #   fake      the fake provider's simulated delays (LLM_MODE=fake and tests), never in production
+#   test      a test's own clock (R24 step 4's sort); never in the app
 #
-# R24 step 1 (23 Dec 2026): the inventory. From step 4 a CI test (tests/unit/test_no_clocks.py)
-# requires a `clock: <id>` comment at each clock in the code naming an entry here, and each
-# entry's `where` to exist. Decisions: E087, E097; measurements: D100, D101.
+# R24 step 1 (23 Dec 2026): the inventory. From step 4, tests/unit/test_no_clocks.py requires a
+# `clock: <id>` comment at each clock in the code (the app, evalkit, the frontend and the
+# tests) naming a live entry here, and each live entry named somewhere, unless `in_code:
+# false` (a server's or a library's own clock). Each loop in the app says what ends it
+# (`ends:`). Decisions: E087, E097; measurements: D100, D101.
 
 clocks:
   # --- The promise to the person (E097 #6: an answer started, or an error, within 90 s) ---
@@ -96,6 +99,7 @@ clocks:
     approved: owner, E087, E097 #3
   - id: db_deadlock
     where: Postgres deadlock_timeout (server setting, not set by Holos)
+    in_code: false
     decides: when Postgres checks a lock wait for a deadlock
     why: Postgres's own rule; registered because the lock rule relies on it
     value: 1 s (default)
@@ -124,6 +128,7 @@ clocks:
     approved: owner, E097 #1
   - id: db_cancel
     where: psycopg 3.3.9's cancel on a cancelled await (library)
+    in_code: false
     decides: how long a cancelled statement's cancel and end may take before the connection is closed
     why: the library's rule; registered so it is known
     value: 5 s + 5 s
@@ -193,12 +198,55 @@ clocks:
     status: kept
     approved: owner, E097 #7
   - id: test_hang_guard
-    where: backend/pytest.ini timeout (pytest-timeout, thread)
+    where: backend/pytest.ini timeout (pytest-timeout, thread); in tests, a wait_for(..., N) or an HTTP client's timeout around a wait that may hang, pytest.mark.timeout for the paid and long modules, the guard's own test
     decides: a test that hung
     why: a hung test can't report itself
     value: 60 s (paid modules 300 s)
     status: kept
     approved: owner, E087 (1 Dec 2026), E097 #7
+  # --- The tests' own (R24 step 4's sort; never in the app) ---
+  - id: test_slow_peer
+    where: tests, each tagged line
+    decides: how slow a stand-in for a dependency is (pg_sleep, a fake client's delay, a hung fake, the stress tests' jitter)
+    why: the test's subject is what Holos does while a peer is slow or silent; the time is the scenario, not a wait of Holos's
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_timing
+    where: tests, each tagged line
+    decides: a sleep that lets another task reach a point, or shows that something doesn't happen within a while
+    why: no signal says the other task is waiting there (a lock wait, a queued slot), or the claim is an absence
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_poll
+    where: tests, each tagged line
+    decides: a loop that checks until work after the response lands (a trace, a released lock, a cleared transaction)
+    why: that work has no event a test can await; each loop is bounded by test_hang_guard
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_scaled_limit
+    where: tests, each tagged line
+    decides: an app clock shrunk for a test (pool, lock and statement limits on a test engine, the break suite's scale, the isolation test's speeds)
+    why: the app's clock under test, at a size a test can wait for
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_data_time
+    where: tests, each tagged line
+    decides: the age of a row a test makes (a session expired a second ago, a lease taken 200 s ago)
+    why: data, not a wait; the rules it tests are data_rules
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_fake_clock
+    where: tests, each tagged line
+    decides: a fake sleep or clock that moves time without waiting
+    why: makes a clock's test instant
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_ticker
+    where: tests, each tagged line
+    decides: a ticker that measures how long the event loop was blocked
+    why: the measure of "never blocks the loop"; it waits on nothing of Holos's
+    status: test
+    approved: "pending: owner (R24 step 4)"
   # --- Time is the rule (how long data and sessions last) ---
   - id: data_rules
     where: app/config/limits.py GUEST_IP_WINDOW, LOGIN_WINDOW, GUEST_SESSION_TTL, ACCOUNT_SESSION_IDLE, ACCOUNT_SESSION_MAX, INVITE_TTL, CRISIS_FLAG_TTL, DECIDED_WRITE_KEPT, REPEAT_WINDOW, FLOOD_WINDOW, PHOTO_RETENTION_DAYS, PHOTO_HELD, GUEST_LOGS_DAYS; app/data/stream_store.py EVENTS_KEPT, REQUESTS_KEPT; app/observability/terms.py KEEP_DAYS; app/orchestration/sessions.py NEW_SESSION_WINDOW; app/orchestration/admission.py MINUTE, DAY; app/jobs/scheduler.py FAILURE_WINDOW, ACCOUNT_COUNTERS_KEPT; app/cli.py invite expiry; frontend/lib/guestStore.js logsDays

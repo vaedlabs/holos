@@ -189,6 +189,7 @@ def test_at_7_said_at_6_is_ahead():
 
 
 def test_a_phone_a_little_ahead_still_logs():
+    # clock: test_data_time
     assert _at(MONDAY, "today", "20:04") == (MONDAY + timedelta(minutes=4), False)
 
 

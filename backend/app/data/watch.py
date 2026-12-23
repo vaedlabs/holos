@@ -37,7 +37,7 @@ import psycopg
 log = logging.getLogger(__name__)
 
 # Owner, 3 Dec 2026 (E087)
-ASK_S = 5.0
+ASK_S = 5.0  # clock: db_watch
 MISSES = 3
 
 _STATES = (b"SELECT pid, state FROM pg_stat_activity WHERE pid = ANY($1::int[])")
@@ -57,7 +57,7 @@ class StatementStuck(psycopg.OperationalError):
 
 def lost(error: BaseException | None) -> psycopg.OperationalError | None:
     """The watcher's error in what SQLAlchemy raised, or None."""
-    while error is not None:
+    while error is not None:  # ends: the cause chain's end
         if isinstance(error, (DatabaseSilent, ConnectionLost, StatementStuck)):
             return error
         error = getattr(error, "orig", None) or error.__cause__
@@ -67,7 +67,7 @@ def lost(error: BaseException | None) -> psycopg.OperationalError | None:
 def silent(error: BaseException | None) -> bool:
     """The database didn't answer, a statement or a new connection: the next would wait too.
     (A statement lost in the pool's ping shows as the new connection that followed it.)"""
-    while error is not None:
+    while error is not None:  # ends: the cause chain's end
         if isinstance(error, (DatabaseSilent, psycopg.errors.ConnectionTimeout)):
             return True
         error = getattr(error, "orig", None) or error.__cause__
@@ -115,7 +115,7 @@ class Watcher:
 
     def _run(self) -> None:
         due = time.monotonic() + ASK_S
-        while not self._stopped.wait(max(due - time.monotonic(), 0)):
+        while not self._stopped.wait(max(due - time.monotonic(), 0)):  # ends: stop()'s event
             due = time.monotonic() + ASK_S  # the asking's own time is inside the interval
             try:
                 self._look()
@@ -146,7 +146,7 @@ class Watcher:
             self._misses += 1
             if self._misses >= MISSES:
                 for wait in waits:
-                    self._cut(wait, DatabaseSilent(
+                    self._cut(wait, DatabaseSilent(  # clock: db_watch
                         f"database_silent: no answer to {MISSES} asks, {ASK_S:g} s apart"))
             return
         self._misses = 0
@@ -171,8 +171,8 @@ class Watcher:
         pg.flush()
         until = time.monotonic() + ASK_S
         states: dict[int, str] = {}
-        while True:
-            while pg.is_busy():
+        while True:  # ends: the query's last result
+            while pg.is_busy():  # ends: the answer, or db_watch's limit
                 if not _readable(pg.socket, max(until - time.monotonic(), 0)):
                     raise TimeoutError("no answer from the database")
                 pg.consume_input()
@@ -223,9 +223,9 @@ def _refused(error: Exception) -> bool:
 
 
 def _readable(fd: int, timeout_s: float) -> bool:
-    poll = select.poll()
+    poll = select.poll()  # clock: db_watch
     poll.register(fd, select.POLLIN)
-    return bool(poll.poll(timeout_s * 1000))
+    return bool(poll.poll(timeout_s * 1000))  # clock: db_watch
 
 
 class WatchedAsyncConnection(psycopg.AsyncConnection):

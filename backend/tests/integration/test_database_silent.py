@@ -91,8 +91,8 @@ def through_sync(proxy, clean):
     engine.dispose()
 
 
-def _sleep(seconds: float):
-    return text(f"SELECT pg_sleep({seconds})")
+def _sleep(seconds: float):  # clock: test_slow_peer
+    return text(f"SELECT pg_sleep({seconds})")  # clock: test_slow_peer
 
 
 def _silent(error: BaseException) -> bool:
@@ -150,7 +150,7 @@ async def test_the_pools_ping_and_a_new_connection_end_too(proxy, through, throu
 
 async def test_one_connections_lost_traffic_ends_that_one_only(proxy, through):
     async def query(conn, seconds):
-        await conn.execute(_sleep(seconds))
+        await conn.execute(_sleep(seconds))  # clock: test_slow_peer
 
     async with through.connect() as other, contextlib.AsyncExitStack() as stack:
         await other.execute(_sleep(0))
@@ -169,7 +169,7 @@ async def test_cancelled_while_the_database_is_silent(proxy, through):
         async with through.connect() as conn:
             await conn.execute(_sleep(0))
             proxy.frozen = True
-            async with asyncio.timeout(0.1):
+            async with asyncio.timeout(0.1):  # clock: test_timing (the cancel it tests)
                 await conn.execute(_sleep(0))
 
 
@@ -178,13 +178,13 @@ async def test_a_killed_backend_is_an_error_at_once(through, async_engine):
         pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
 
         async def kill():
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2)  # clock: test_timing
             async with async_engine.connect() as other:
                 await other.execute(text("SELECT pg_terminate_backend(:p)"), {"p": pid})
 
         task = asyncio.create_task(kill())
         with pytest.raises(OperationalError) as raised:
-            await conn.execute(_sleep(20))
+            await conn.execute(_sleep(20))  # clock: test_slow_peer
         await task
     assert watch.lost(raised.value) is None  # Postgres's own error
 
@@ -197,7 +197,7 @@ async def test_a_slow_statement_that_is_alive_goes_on(alive, proxy, work):
     engine = make_async_engine(proxy.url, work)
     try:
         async with engine.connect() as conn:
-            await conn.execute(_sleep(ALIVE * 6))
+            await conn.execute(_sleep(ALIVE * 6))  # clock: test_slow_peer
     finally:
         await engine.dispose()
 
@@ -208,10 +208,10 @@ async def test_a_long_statement_passes_the_statement_limit_an_interactive_one_is
     long, short = make_async_engine(proxy.url, LONG), make_async_engine(proxy.url)
     try:
         async with long.connect() as conn:
-            await conn.execute(_sleep(1.5))
+            await conn.execute(_sleep(1.5))  # clock: test_slow_peer
         with pytest.raises(OperationalError) as raised:
             async with short.connect() as conn:
-                await conn.execute(_sleep(1.5))
+                await conn.execute(_sleep(1.5))  # clock: test_slow_peer
         assert raised.value.orig.sqlstate == "57014"  # Postgres's code, before the watcher's
     finally:
         await long.dispose()
@@ -226,7 +226,7 @@ async def test_a_lock_wait_is_alive(alive, through, async_engine):
             await waiter.execute(text("SELECT pg_advisory_xact_lock(22)"))
 
         waiting = asyncio.create_task(wait())
-        await asyncio.sleep(ALIVE * 6)
+        await asyncio.sleep(ALIVE * 6)  # clock: test_timing
         assert not waiting.done()
         await holder.rollback()
         await waiting
@@ -235,11 +235,11 @@ async def test_a_lock_wait_is_alive(alive, through, async_engine):
 async def test_a_reply_a_busy_loop_hasnt_read_is_not_a_lost_one(alive, through):
     async with through.connect() as conn:
         async def query():
-            await conn.execute(_sleep(0.1))
+            await conn.execute(_sleep(0.1))  # clock: test_slow_peer
 
         task = asyncio.create_task(query())
-        await asyncio.sleep(0.05)
-        time.sleep(ALIVE * 6)  # the loop can't read the reply that is there
+        await asyncio.sleep(0.05)  # clock: test_timing
+        time.sleep(ALIVE * 6)  # the loop can't read the reply that is there; clock: test_slow_peer
         await task
 
 
@@ -247,12 +247,12 @@ async def test_a_full_pool_of_slow_statements_goes_on_and_all_end_when_frozen(
         alive, proxy, through):
     async def query(seconds):
         async with through.connect() as conn:
-            await conn.execute(_sleep(seconds))
+            await conn.execute(_sleep(seconds))  # clock: test_slow_peer
 
     await asyncio.gather(*(query(ALIVE * 6) for _ in range(15)))
 
     async def freeze():
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)  # clock: test_timing
         proxy.frozen = True
 
     frozen = asyncio.create_task(freeze())
@@ -264,12 +264,12 @@ async def test_a_full_pool_of_slow_statements_goes_on_and_all_end_when_frozen(
 async def test_the_watchers_own_lost_connection_is_not_a_silent_database(alive, proxy, through):
     async with through.connect() as conn:
         async def query():
-            await conn.execute(_sleep(ALIVE * 8))
+            await conn.execute(_sleep(ALIVE * 8))  # clock: test_slow_peer
 
         task = asyncio.create_task(query())
         before = proxy.opened
         while proxy.opened == before:
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.01)  # clock: test_poll
         proxy.dropped.add(proxy.opened)
         await task
 
@@ -285,7 +285,7 @@ async def test_a_refused_ask_is_an_answer(alive, through, monkeypatch):
     async with through.connect() as conn:
         watcher = (await conn.get_raw_connection()).driver_connection.watcher
         monkeypatch.setattr(watcher, "_connect", lambda: refuses(watcher))
-        await conn.execute(_sleep(ALIVE * 6))
+        await conn.execute(_sleep(ALIVE * 6))  # clock: test_slow_peer
     assert len(asked) > watch.MISSES
 
 
@@ -296,7 +296,7 @@ async def test_a_statement_past_the_limit_of_work_a_person_waits_for(proxy, monk
     try:
         with pytest.raises(OperationalError) as raised:
             async with engine.connect() as conn:
-                await conn.execute(_sleep(20))
+                await conn.execute(_sleep(20))  # clock: test_slow_peer
         assert isinstance(watch.lost(raised.value), watch.StatementStuck)
     finally:
         await engine.dispose()
@@ -306,7 +306,7 @@ async def test_nothing_is_asked_while_nothing_waits(through):
     async with through.connect() as conn:
         watcher = (await conn.get_raw_connection()).driver_connection.watcher
     asks = watcher.asks
-    await asyncio.sleep(ASK * 5)
+    await asyncio.sleep(ASK * 5)  # clock: test_timing
     assert watcher.asks == asks and watcher._conn is None
 
 
@@ -412,7 +412,7 @@ async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, async_eng
     while await sql(async_engine, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
                     "AND classid <> :ns AND database = (SELECT oid FROM pg_database "
                     "WHERE datname = current_database())", ns=liveness.NS) != [(0,)]:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # clock: test_poll
     assert await Jobs(through, Images()).run_once() is not None  # the lock was let go
 
 
@@ -451,7 +451,7 @@ async def test_what_was_being_saved_when_the_job_broke_goes_out_and_is_saved_the
     proxy.frozen = True
     being_saved = (1, "done" if final else "step", {"seq": 1})
     saving = asyncio.create_task(sink.emit([being_saved], final))
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.05)  # clock: test_timing
     tail = live.end("tr_seq")
     sent = [e async for e in live.events()]
     await saving  # ends by the watcher, and adds nothing after the end
@@ -486,7 +486,7 @@ def _freeze_at_commit(engine, proxy, statement: str) -> None:
 async def _applied(async_engine, count: str, expected: int) -> None:
     """The held COMMIT arrives on the proxy's own thread."""
     while await sql(async_engine, count) != [(expected,)]:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # clock: test_poll
 
 
 @pytest.mark.parametrize("path, statement", [
@@ -525,7 +525,7 @@ async def test_a_database_lost_after_a_deletion_commits_is_the_jobs_to_finish(
     proxy.frozen = False
     while await sql(async_engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = "
                     "current_database() AND state = 'idle in transaction'") != [(0,)]:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # clock: test_poll
     await retry_deletions(async_engine, LocalImageStore(tmp_path))
     assert await images.get(key) is None
     assert await sql(async_engine, "SELECT count(*) FROM deletion_queue") == [(0,)]
@@ -598,6 +598,7 @@ async def test_a_commit_that_lands_during_the_retry_keeps_one_turn(proxy, throug
     while await sql(async_engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = "
                     "current_database() AND wait_event_type = 'Lock'") != [(1,)]:
         assert not retry.done(), _events(retry.result())
+        # clock: test_timing
         await asyncio.sleep(0.01)  # the retry's save waits on the held turn's key
     proxy.frozen = False
     events = _events(await retry)
@@ -611,4 +612,5 @@ async def test_a_commit_that_lands_during_the_retry_keeps_one_turn(proxy, throug
 def test_the_limits_agree():
     """Postgres's own code comes first; the watcher's is for when it can't."""
     assert INTERACTIVE.limit_s() > engines.STATEMENT_TIMEOUT_S > engines.LOCK_TIMEOUT_S
+    # clock: test_scaled_limit
     assert LONG.limit_s() is None and "statement_timeout" not in LONG.options()

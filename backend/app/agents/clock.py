@@ -52,6 +52,6 @@ def when_text(at: datetime, tz: ZoneInfo, now: datetime | None = None) -> str:
     local, today = at.astimezone(tz), (now or datetime.now(UTC)).astimezone(tz).date()
     if local.date() == today:
         return _time(local)
-    if local.date() == today - timedelta(days=1):
+    if local.date() == today - timedelta(days=1):  # clock: calendar
         return f"yesterday, {_time(local)}"
     return f"{_day(local, year=local.year != today.year)}, {_time(local)}"

@@ -38,7 +38,7 @@ async def two_users(sessions):
         bob = User(email="b@x.io", username="bob", password_hash="h")
         s.add_all([alice, bob])
         await s.flush()
-        s.add_all([
+        s.add_all([  # clock: test_data_time
             WorkoutLog(user_id=alice.id, workout_date=now - timedelta(days=1), notes="yesterday"),
             WorkoutLog(user_id=alice.id, workout_date=now, notes="today"),
             WorkoutLog(user_id=alice.id, workout_date=now - timedelta(days=20), notes="old"),
@@ -165,7 +165,7 @@ async def test_concurrent_tool_round_on_one_context(sessions, two_users, async_e
              for k in ("workout", "meal", "practice")]
     calls += [TOOLS["web_search"].run({"query": f"query {i}"}, ctx) for i in range(2)]
     calls += [TOOLS[name].run(args, ctx) for name, (_, args, _) in WRITES.items()]
-    results = await asyncio.wait_for(asyncio.gather(*calls), timeout=20)
+    results = await asyncio.wait_for(asyncio.gather(*calls), timeout=20)  # clock: test_hang_guard
 
     assert [len(r["entries"]) for r in results[:3]] == [2, 0, 0]
     assert all(r["status"] == "ok" for r in results[3:5])

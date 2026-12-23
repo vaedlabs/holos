@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 TURNSTILE_TIMEOUT_S = 5.0  # clock: turnstile
 TURNSTILE_TOKEN_MAX = 2048  # Cloudflare's documented maximum token length
+# clock: data_rules
 NEW_SESSION_WINDOW = timedelta(hours=1)  # C.12: 10 new guest sessions per IP key per hour
 
 
@@ -51,7 +52,7 @@ class Turnstile:
         if not token or len(token) > TURNSTILE_TOKEN_MAX:
             return False
         try:
-            response = await self._client.post(
+            response = await self._client.post(  # clock: turnstile
                 SITEVERIFY_URL,
                 data={"secret": secret, "response": token, "remoteip": remote_ip},
                 timeout=TURNSTILE_TIMEOUT_S,

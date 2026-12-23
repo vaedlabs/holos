@@ -26,9 +26,10 @@ from app.routers.errors import ApiError
 from .budget import day_start, month_start, search_keys, spend_keys, window_start
 from .principal import Principal, ip_requests_key
 
+# clock: retry_after_hints
 SERVER_BUSY_RETRY_S = 5  # a typical request ends within seconds; a slot frees soon
-MINUTE = timedelta(minutes=1)
-DAY = timedelta(days=1)
+MINUTE = timedelta(minutes=1)  # clock: data_rules
+DAY = timedelta(days=1)  # clock: data_rules
 
 # refusal → (HTTP status, code, message shown in the chat)
 _REFUSALS = {
@@ -105,7 +106,7 @@ def _cap_retry_after(name: str, principal: Principal, now: datetime) -> int:
                               + limits.GUEST_IP_WINDOW, now)
     if name == "global_month":
         start = month_start(now)
-        return _seconds_until((start + timedelta(days=32)).replace(day=1), now)
+        return _seconds_until((start + timedelta(days=32)).replace(day=1), now)  # clock: calendar
     return _seconds_until(day_start(now) + DAY, now)  # account, global_day
 
 

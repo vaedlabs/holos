@@ -65,18 +65,19 @@ ROUNDS = 3
 PLANS, ASKS, OTHERS = 5, 10, 9
 SPEEDS = {"RouterReply": ROUTER, "PhysicalReply": PHYSICAL, "NutritionReply": NUTRITION,
           "MentalReply": MENTAL, "summary": SUMMARY}
-SEARCH_S = (1.0, 3.0)
+SEARCH_S = (1.0, 3.0)  # clock: test_scaled_limit
 # The run's own bound, as a guard against a hang: every call at its slowest, 3 rounds of
 # A's plans (router, nutrition's two calls and its search, summary) and B-J's idle run
-PLAN_S = ROUTER.p90 + 2 * NUTRITION.p90 + SEARCH_S[1] + SUMMARY.p90
-ASK_S = ROUTER.p90 + PHYSICAL.p90
+PLAN_S = ROUTER.p90 + 2 * NUTRITION.p90 + SEARCH_S[1] + SUMMARY.p90  # clock: test_scaled_limit
+ASK_S = ROUTER.p90 + PHYSICAL.p90  # clock: test_scaled_limit
+# clock: test_hang_guard
 pytestmark.append(pytest.mark.timeout(int(2 * ROUNDS * (PLANS * PLAN_S + ASKS * ASK_S))))
 
 # The push limit leaves room for a shared runner's noise; the nightly run holds it to the
 # strict one (P6.5)
 WITHIN = 1.10 if os.environ.get("LOAD_STRICT") == "1" else 1.25
-STALL_S = 0.05
-TICK_S = 0.005
+STALL_S = 0.05  # clock: test_scaled_limit
+TICK_S = 0.005  # clock: test_scaled_limit
 
 
 def delay(low: float, high: float, *words: str) -> float:
@@ -110,7 +111,7 @@ def respond(call) -> Slow:
 
 class Search:
     async def search(self, query: str, **kwargs) -> dict:
-        await asyncio.sleep(delay(*SEARCH_S, query, "search"))
+        await asyncio.sleep(delay(*SEARCH_S, query, "search"))  # clock: test_slow_peer
         return {"results": RESULTS}
 
 
@@ -180,9 +181,9 @@ async def loop_watch():
     selector = asyncio.get_running_loop()._selector
     wait, waiting = selector.select, [False]
 
-    def select(timeout=None):
+    def select(timeout=None):  # clock: test_ticker
         start, cpu = time.monotonic(), time.process_time()
-        if start - seen.out[0] > STALL_S:
+        if start - seen.out[0] > STALL_S:  # clock: test_scaled_limit
             seen.busy.append((seen.out[0], start, cpu - seen.out[1]))
         waiting[0] = True
         try:
@@ -194,18 +195,18 @@ async def loop_watch():
     async def ticks():
         while not done.is_set():
             asked = time.monotonic()
-            await asyncio.sleep(TICK_S)
+            await asyncio.sleep(TICK_S)  # clock: test_ticker
             seen.late.append(time.monotonic() - asked - TICK_S)
 
     def watch():
         while not done.is_set():
             asked = time.monotonic()
-            time.sleep(TICK_S)
+            time.sleep(TICK_S)  # clock: test_ticker
             now = time.monotonic()
-            if now - asked - TICK_S > STALL_S:
+            if now - asked - TICK_S > STALL_S:  # clock: test_scaled_limit
                 seen.unrun.append((asked, now))
             ran = now - seen.out[0]
-            if not waiting[0] and ran > STALL_S:
+            if not waiting[0] and ran > STALL_S:  # clock: test_scaled_limit
                 stack = traceback.format_stack(sys._current_frames()[main])
                 where = "".join(stack[-6:])
                 seen.held[where] = max(seen.held.get(where, 0.0), ran)

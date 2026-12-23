@@ -57,13 +57,14 @@ def test_a_second_main_meal_that_day_matches_whatever_its_food(slot):
     breakfast (owner, 30 Nov 2026: a second main meal asks)."""
     assert _same(_meal(slot, "Poha"), _meal(slot, "Upma"))
     assert _same(_meal(slot, "Paneer tikka"), _meal(slot, "Chicken tikka"))
+    # clock: test_data_time
     assert not _same(_meal(slot, "Poha"), _meal(slot, "Upma"), AT, AT - timedelta(days=1))
 
 
 def test_a_meals_day_is_the_persons_own():
     """11:30 pm and 12:30 am in India are an hour apart and two days."""
     late = datetime(2026, 11, 15, 18, 0, tzinfo=UTC)  # 11:30 pm in India
-    early = late + timedelta(hours=1)  # 12:30 am
+    early = late + timedelta(hours=1)  # 12:30 am; clock: test_data_time
     snack = _meal("snack", "Chai")
     assert not _same(snack, snack, early, late)
     assert _same(snack, snack, early, late, tz=zone("Europe/London"))  # one day there
@@ -73,7 +74,7 @@ def test_a_meals_day_is_the_persons_own():
                                          (-3, False)])
 def test_a_workout_is_the_same_catalogue_id_within_2_hours(hours, same):
     run = _workout("running")
-    assert _same(run, run, AT + timedelta(hours=hours)) is same
+    assert _same(run, run, AT + timedelta(hours=hours)) is same  # clock: test_data_time
 
 
 def test_other_activities_differ_by_name():

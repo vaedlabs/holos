@@ -101,7 +101,7 @@ CommitWrite = Callable[[AsyncSession, dict[str, Any]], Awaitable[dict[str, Any]]
 
 _SESSION_COLUMNS = "id_hash, mode, user_id, ip_key, created_at, expires_at"
 
-_HIT = text(
+_HIT = text(  # clock: data_rules
     "INSERT INTO rate_counters (key, window_start, count) VALUES (:key, "
     "COALESCE(CAST(:start AS timestamptz), "
     "to_timestamp(floor(extract(epoch FROM now()) / :s) * :s)), 1) "
@@ -115,6 +115,7 @@ _HIT = text(
 # lock goes; a frozen one's at the deadline (clock: request_deadline). Only the row's own
 # columns and pg_locks: a competing upsert re-reads the row at its latest version, where a
 # subquery on chat_requests would read the statement's older snapshot (three leases at once)
+# clock: request_deadline
 _HELD = ("(inflight_leases.taken_at + make_interval(secs => :held) > clock_timestamp() "
          f"AND {alive_sql('inflight_leases.worker_key')})")
 
@@ -292,7 +293,7 @@ class StateStore:
         agg = "min" if soonest else "max"
         # clock_timestamp(), not now(): now() is when this transaction began, which may be
         # before it waited on the winner's row
-        seconds = await conn.scalar(
+        seconds = await conn.scalar(  # clock: request_deadline
             text(
                 f"SELECT ceil(extract(epoch FROM {agg}(taken_at) "
                 "+ make_interval(secs => :held) - clock_timestamp())) "

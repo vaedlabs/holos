@@ -58,10 +58,11 @@ def alive_sql(key: str) -> str:
 # keepalive never starts (clock: db_keepalive, E097 #1)
 KEEPALIVE_OPTIONS = ("-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 "
                      "-c tcp_keepalives_count=3 -c tcp_user_timeout=25000")
-KEEPALIVE_ARGS: dict[str, Any] = {"keepalives": 1, "keepalives_idle": 10,
+KEEPALIVE_ARGS: dict[str, Any] = {"keepalives": 1, "keepalives_idle": 10,  # clock: db_keepalive
                                   "keepalives_interval": 5, "keepalives_count": 3,
                                   "tcp_user_timeout": 25000}
 # The lock and death-wait connections wait for ever by design: no statement or lock limit
+# clock: db_statement; clock: db_lock
 _WAITING = f"-c statement_timeout=0 -c lock_timeout=0 {KEEPALIVE_OPTIONS}"
 
 
@@ -70,8 +71,9 @@ class WorkerLost(Exception):
 
 
 class Liveness:
-    def __init__(self, conninfo: str, connect_timeout: float):
+    def __init__(self, conninfo: str, connect_timeout: float):  # clock: db_connect
         self._conninfo = conninfo
+        # clock: db_connect
         self._connect_args = {**KEEPALIVE_ARGS, "connect_timeout": connect_timeout,
                               "options": _WAITING, "autocommit": True}
         self._conn: psycopg.AsyncConnection[Any] | None = None
@@ -123,7 +125,7 @@ class Liveness:
     async def _read(self, conn: psycopg.AsyncConnection[Any], key: int) -> None:
         """NOTIFYs, until the connection closes: then the lock is gone with it."""
         try:
-            async for note in conn.notifies():
+            async for note in conn.notifies():  # ends: the lock's connection closes
                 for changed in self._changes.get(note.payload, ()):
                     changed.set()
         except asyncio.CancelledError:

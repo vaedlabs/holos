@@ -39,7 +39,7 @@ async def health():
 @router.get("/ready")
 async def ready(engine: AsyncEngine = Depends(get_async_engine)):
     try:
-        async with asyncio.timeout(READY_TIMEOUT_S), engine.connect() as conn:
+        async with asyncio.timeout(READY_TIMEOUT_S), engine.connect() as conn:  # clock: readiness
             await conn.execute(text("SELECT 1"))
     except TimeoutError:
         return _not_ready("db_not_responding", NOT_RESPONDING)

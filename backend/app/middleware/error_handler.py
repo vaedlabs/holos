@@ -23,7 +23,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
-DATABASE_RETRY_AFTER_S = 5
+DATABASE_RETRY_AFTER_S = 5  # clock: retry_after_hints
 
 CODES = {400: "bad_request", 401: "no_session", 403: "forbidden", 404: "not_found",
          405: "method_not_allowed", 409: "conflict", 410: "expired", 413: "too_large",

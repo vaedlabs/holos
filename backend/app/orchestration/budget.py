@@ -98,7 +98,7 @@ def billing_month_start(billing_day: int, now: datetime | None = None) -> dateti
     today = day_start(now)
     if today.day >= billing_day:
         return today.replace(day=billing_day)
-    last_month = today.replace(day=1) - timedelta(days=1)
+    last_month = today.replace(day=1) - timedelta(days=1)  # clock: calendar
     return last_month.replace(day=billing_day)
 
 

@@ -311,6 +311,7 @@ async def test_concurrent_sections_never_interleave_and_seq_follows_order():
 
     class Slow(Recorder):
         async def emit(self, events, final):
+            # clock: test_slow_peer
             await asyncio.sleep(0.01)  # a slow database: the other coach waits
             await sink.emit(events, final)
 

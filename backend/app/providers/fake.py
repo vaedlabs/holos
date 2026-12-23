@@ -94,15 +94,15 @@ class FakeProvider:
         if not isinstance(step, Stream):
             headers()
         if self.delay_s:
-            await asyncio.sleep(self.delay_s)
-        while isinstance(step, Slow | Stream):
+            await asyncio.sleep(self.delay_s)  # clock: fake_delays
+        while isinstance(step, Slow | Stream):  # ends: a count: the steps nest a finite depth
             if isinstance(step, Slow):
-                await asyncio.sleep(step.seconds)
+                await asyncio.sleep(step.seconds)  # clock: fake_delays
             else:
-                await asyncio.sleep(step.silent)
+                await asyncio.sleep(step.silent)  # clock: fake_delays
                 headers()
                 for gap in step.gaps:
-                    await asyncio.sleep(gap)
+                    await asyncio.sleep(gap)  # clock: fake_delays
                     if progress is not None:
                         progress(step.output)
             step = step.step

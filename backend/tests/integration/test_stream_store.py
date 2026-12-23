@@ -53,6 +53,7 @@ def _ev(seq: int, name: str = "step") -> tuple[int, str, dict]:
 
 
 async def _past_deadline(engine, seconds_left: float = -1) -> None:
+    # clock: test_data_time
     await _sql(engine, "UPDATE chat_requests SET created_at = clock_timestamp() "
                "- make_interval(secs => :s)", s=held_s() - seconds_left)
 
@@ -205,8 +206,10 @@ async def test_follow_keeps_the_events_saved_as_the_request_ends():
 async def test_purge_keeps_recent_events_and_requests(streams, request_id, async_engine):
     await streams.append("t1", [_ev(0)])
     assert await streams.purge() == (0, 0)
+    # clock: test_data_time
     await _sql(async_engine, "UPDATE stream_events SET created_at = now() - interval '11 min'")
     assert await streams.purge() == (1, 0)
+    # clock: test_data_time
     await _sql(async_engine, "UPDATE chat_requests SET created_at = now() - interval '25 hours'")
     assert await streams.purge() == (0, 1)
 

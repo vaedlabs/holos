@@ -160,7 +160,7 @@ async def test_a_worker_told_its_request_ended_stops(store, streams):
 async def test_pings_fill_the_silence_and_events_keep_their_ids():
     async def slow():
         yield (0, "accepted", {"seq": 0})
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # clock: test_slow_peer
         yield (1, "done", {"seq": 1})
 
     chunks = [c async for c in with_pings(slow(), ping_s=0.02)]

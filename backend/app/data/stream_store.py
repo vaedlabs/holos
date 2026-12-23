@@ -115,7 +115,7 @@ class StreamStore:
 
     async def holder(self, trace_id: str) -> Holder | None:
         async with self._engine.connect() as conn:
-            row = (await conn.execute(
+            row = (await conn.execute(  # clock: request_deadline
                 text("SELECT finished_at IS NOT NULL, worker_key, "
                      f"{alive_sql('worker_key')}, "
                      "extract(epoch FROM created_at + make_interval(secs => :held) "
@@ -148,7 +148,7 @@ class StreamStore:
         grace passed (a worker frozen but alive, E097 #2). None if it is held or ended
         (nothing is written then)."""
         async with self._engine.begin() as conn:
-            row = (await conn.execute(
+            row = (await conn.execute(  # clock: request_deadline
                 text("SELECT created_at + make_interval(secs => :held) <= clock_timestamp() "
                      "FROM chat_requests WHERE trace_id = :trace AND finished_at IS NULL "
                      f"AND (NOT {alive_sql('worker_key')} OR worker_key IS NULL "

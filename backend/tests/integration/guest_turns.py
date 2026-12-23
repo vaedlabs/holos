@@ -13,6 +13,7 @@ def signed_history(*exchanges: tuple) -> list[dict]:
     turns, prev = [], None
     for message, answer, agents, display, at in exchanges:
         said = HistoryTurn(role="user", content=message, ts=at)
+        # clock: test_data_time
         reply = signed(said, HistoryTurn(role="assistant", content=answer, agents=agents,
                                          ts=at + timedelta(seconds=5)), display or [], prev)
         prev = reply.sig

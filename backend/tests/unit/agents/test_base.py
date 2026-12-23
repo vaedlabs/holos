@@ -373,7 +373,7 @@ async def test_tool_calls_in_one_round_run_at_the_same_time():
     barrier, met = asyncio.Barrier(2), []
 
     async def slow(args, ctx):
-        await asyncio.wait_for(barrier.wait(), 5)
+        await asyncio.wait_for(barrier.wait(), 5)  # clock: test_hang_guard
         met.append(args.query)
         return {"ok": True}
 

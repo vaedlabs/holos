@@ -357,6 +357,7 @@ def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
                      retries=sum(s.name == "retry" for s in trace.steps),
                      sources=sources, usage=usage)
     for name in ("tools", "steps", "decisions"):
+        # ends: a count: the fields to drop
         while len(view.model_dump_json()) > TRACE_VIEW_MAX and getattr(view, name):
             kept = getattr(view, name)
             view = view.model_copy(update={name: kept[:len(kept) // 2]})

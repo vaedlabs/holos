@@ -40,7 +40,7 @@ from ..test_intake import form
 K = 0.02  # 90 s → 1.8 s; DB calls (a few ms) stay small against the shortest, 0.1 s
 # After the deadline, for work that K doesn't shrink (composing, saving): scaled, 5 s
 # became 0.1 s and a slow machine crossed it
-DEADLINE_GAP_S = 1.0
+DEADLINE_GAP_S = 1.0  # clock: test_scaled_limit
 
 # Every time rule on the chat path, by module (data limits such as a workout's longest
 # duration and Retry-After header values are not times to scale)
@@ -137,6 +137,7 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
     if drop_after is None:
         headers = {"content-type": "multipart/form-data; boundary=holosboundary",
                    "origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)}
+        # clock: test_hang_guard
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://testserver", timeout=30,
                                      cookies={cfg.session_cookie: principal.raw_session_id}
@@ -174,7 +175,7 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
              "raw_path": b"/agents/chat/stream", "query_string": b"", "root_path": "",
              "headers": headers, "client": ("203.0.113.7", 5000),
              "server": ("testserver", 80)}
-    await asyncio.wait_for(app(scope, receive, send_), 30)
+    await asyncio.wait_for(app(scope, receive, send_), 30)  # clock: test_hang_guard
     return Run(status, _parse(b"".join(received).decode()), time.monotonic() - started,
                dropped=disconnect.is_set())
 
@@ -229,7 +230,7 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
                           t=trace_id)
         if trace:
             break
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.02)  # clock: test_poll
     if not trace:
         problems.append("no trace stored")
     elif full and full[-1] in TERMINAL:
@@ -247,7 +248,7 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
                           "coalesce(sum(reserved_credits), 0) FROM spend"))[0]
         if not (held[0] or held[1]):
             break
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.02)  # clock: test_poll
     if held[0] or held[1]:
         steps = await sql(engine, "SELECT steps FROM traces WHERE trace_id = :t", t=trace_id)
         calls = [(a["call"], a["role"], a["outcome"]) for a in steps[0][0]["attempts"]

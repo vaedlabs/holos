@@ -84,7 +84,7 @@ class LiveSink:
         return tail
 
     async def events(self) -> AsyncIterator[Event]:
-        while (event := await self._queue.get()) is not _END:
+        while (event := await self._queue.get()) is not _END:  # ends: the _END marker, put by end()
             yield event
 
 
@@ -124,7 +124,7 @@ async def follow(store: StreamStore, trace_id: str, after: int,
     death: asyncio.Task[None] | None = None
     with live.changes(trace_id) as changed:
         try:
-            while True:
+            while True:  # ends: a terminal event, the holder's end or death, or request_deadline
                 changed.clear()  # before reading: a NOTIFY during the read wakes the wait
                 events = await store.after(trace_id, after)
                 for event in events:
@@ -177,8 +177,8 @@ async def with_pings(events: AsyncIterator[Event], ping_s: float = PING_S
     source = aiter(events)
     next_event = asyncio.ensure_future(anext(source))
     try:
-        while True:
-            done, _ = await asyncio.wait({next_event}, timeout=ping_s)
+        while True:  # ends: the stream's own end
+            done, _ = await asyncio.wait({next_event}, timeout=ping_s)  # clock: stream_ping
             if not done:
                 yield b": ping\n\n"
                 continue

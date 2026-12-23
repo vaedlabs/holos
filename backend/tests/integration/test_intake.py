@@ -565,7 +565,7 @@ async def test_image_cleaning_runs_two_at_a_time_off_the_loop(monkeypatch):
         with lock:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
-        time.sleep(0.2)
+        time.sleep(0.2)  # clock: test_slow_peer
         with lock:
             running[0] -= 1
         return b"jpeg"
@@ -577,7 +577,7 @@ async def test_image_cleaning_runs_two_at_a_time_off_the_loop(monkeypatch):
         nonlocal ticks
         while True:
             ticks += 1
-            await anyio.sleep(0.01)
+            await anyio.sleep(0.01)  # clock: test_ticker
 
     async with anyio.create_task_group() as group:
         group.start_soon(ticker)

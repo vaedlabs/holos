@@ -60,6 +60,7 @@ async def test_session_lifecycle(store, user_id, async_engine):
 
 async def test_expired_session_is_not_touched(store, async_engine):
     raw, _ = await store.create_session("guest", "ipk")
+    # clock: test_data_time
     await _sql(async_engine, "UPDATE sessions SET expires_at = now() - interval '1 second'")
     assert await store.touch_session(raw) is None
     assert await store.purge_expired_sessions() == 1
@@ -67,9 +68,11 @@ async def test_expired_session_is_not_touched(store, async_engine):
 
 async def test_account_session_slides_but_caps_at_30_days(store, user_id, async_engine):
     raw, _ = await store.create_session("account", "ipk", user_id)
+    # clock: test_data_time
     await _sql(async_engine, "UPDATE sessions SET created_at = now() - interval '29 days'")
     touched = await store.touch_session(raw)
     left = touched.expires_at - datetime.now(UTC)
+    # clock: test_data_time
     assert timedelta(hours=23) < left <= timedelta(days=1, seconds=5)  # 30-day cap, not +7 d
 
 
@@ -160,6 +163,7 @@ async def test_crisis_flag_lasts_30_minutes(store, async_engine):
     assert await store.crisis_active("guest:1") is False
     await store.set_crisis("guest:1")
     assert await store.crisis_active("guest:1") is True
+    # clock: test_data_time
     await _sql(async_engine, "UPDATE principal_flags SET crisis_at = now() - interval '31 minutes'")
     assert await store.crisis_active("guest:1") is False
     assert await store.purge_expired_flags() == 1
@@ -169,23 +173,27 @@ async def test_crisis_flag_lasts_30_minutes(store, async_engine):
 
 
 async def test_rate_counter_per_window(store):
+    # clock: test_data_time
     results = [await store.hit_rate("rpm:user:1", timedelta(minutes=1), 6) for _ in range(7)]
     assert [r.allowed for r in results] == [True] * 6 + [False]
     assert 1 <= results[-1].retry_after <= 60
-    other = await store.hit_rate("rpm:user:2", timedelta(minutes=1), 6)
+    other = await store.hit_rate("rpm:user:2", timedelta(minutes=1), 6)  # clock: test_data_time
     assert other.allowed and other.count == 1
 
 
 async def test_rate_counter_concurrent_hits_are_all_counted(store):
+    # clock: test_data_time
     await asyncio.gather(*(store.hit_rate("k", timedelta(minutes=1), 100) for _ in range(20)))
+    # clock: test_data_time
     assert (await store.hit_rate("k", timedelta(minutes=1), 100)).count == 21
 
 
 async def test_rate_counter_survives_a_new_engine(store):
     for _ in range(3):
-        await store.hit_rate("k", timedelta(hours=1), 10)
+        await store.hit_rate("k", timedelta(hours=1), 10)  # clock: test_data_time
     fresh = make_async_engine(TEST_URL)  # a restart: new engine, new pool
     try:
+        # clock: test_data_time
         result = await StateStore(fresh).hit_rate("k", timedelta(hours=1), 10)
     finally:
         await fresh.dispose()
@@ -245,7 +253,7 @@ async def test_mixed_key_order_does_not_deadlock(store):
     a = SpendKey("a", "day", DAY, cap_usd=Decimal("100"))
     b = SpendKey("b", "day", DAY, cap_usd=Decimal("100"))
     orders = [[a, b] if i % 2 else [b, a] for i in range(20)]
-    results = await asyncio.wait_for(
+    results = await asyncio.wait_for(  # clock: test_hang_guard
         asyncio.gather(*(store.reserve(keys, usd=Decimal("1")) for keys in orders)), timeout=20
     )
     assert all(r is not None for r in results)
@@ -262,7 +270,7 @@ def _committer(calls: list, delay: float = 0.0, fail: bool = False):
     async def commit(session, payload):
         calls.append(payload)
         if delay:
-            await asyncio.sleep(delay)
+            await asyncio.sleep(delay)  # clock: test_slow_peer
         if fail:
             raise RuntimeError("insert failed")
         row = NutritionLog(user_id=payload["user_id"], meal_type=payload["meal"], notes="x")
@@ -389,6 +397,7 @@ async def test_negative_settlement_rejected(store, kwargs):
 
 
 @pytest.mark.parametrize(
+    # clock: test_data_time
     ("window", "limit"), [(timedelta(0), 5), (timedelta(seconds=-1), 5), (timedelta(minutes=1), -1)]
 )
 async def test_rate_counter_rejects_bad_window_or_limit(store, window, limit):

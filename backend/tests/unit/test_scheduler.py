@@ -16,7 +16,7 @@ async def _hold(scheduler, provider, principal, seconds, log, peak):
     async with scheduler.slot(provider, principal):
         log.append(principal)
         peak[principal] = max(peak.get(principal, 0), scheduler.in_use(principal=principal))
-        await asyncio.sleep(seconds)
+        await asyncio.sleep(seconds)  # clock: test_slow_peer
 
 
 async def test_no_principal_gets_more_than_three_slots():
@@ -76,7 +76,7 @@ async def test_cancelling_a_waiter_frees_its_place():
 async def test_cancelling_a_running_call_releases_its_slot():
     s = FairScheduler(TWO_MODELS)
     task = asyncio.create_task(_hold(s, "second", "a", 10, [], {}))
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     assert s.in_use(provider="second") == 1
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -87,7 +87,7 @@ async def test_cancelling_a_running_call_releases_its_slot():
 async def test_a_slow_provider_does_not_take_another_providers_slots():
     s = FairScheduler(TWO_MODELS)  # second 4, openai 24, global 24
     slow = [asyncio.create_task(_hold(s, "second", f"g{i}", 0.5, [], {})) for i in range(10)]
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     assert s.in_use(provider="second") == 4  # its bulkhead, not more
     started = asyncio.get_running_loop().time()
     await asyncio.gather(*(_hold(s, "openai", f"o{i}", 0.01, [], {}) for i in range(4)))
@@ -101,7 +101,7 @@ async def test_global_limit_across_llm_providers():
     s = FairScheduler(provider_slots={"openai": 8, "second": 8, "tavily": 4}, global_slots=8)
     tasks = [asyncio.create_task(_hold(s, p, f"{p}{i}", 0.2, [], {}))
              for p in ("openai", "second") for i in range(6)]
-    await asyncio.sleep(0.02)
+    await asyncio.sleep(0.02)  # clock: test_timing
     assert s.in_use() == 8
     for t in tasks:
         t.cancel()
@@ -112,7 +112,7 @@ async def test_global_limit_across_llm_providers():
 async def test_search_slots_do_not_count_against_the_llm_limit():
     s = FairScheduler(provider_slots={"openai": 8, "second": 8, "tavily": 4}, global_slots=2)
     tasks = [asyncio.create_task(_hold(s, "openai", f"o{i}", 0.2, [], {})) for i in range(2)]
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     async with s.slot("tavily", "t1"):  # global LLM limit is full, search still runs
         assert s.in_use(provider="tavily") == 1
     for t in tasks:
@@ -130,9 +130,9 @@ async def test_waiters_cancelled_as_slots_free_do_not_leak():
     which then leaked."""
     s = FairScheduler(provider_slots={"openai": 2, "second": 2, "tavily": 2}, global_slots=2)
     holders = [asyncio.create_task(_hold(s, "openai", f"h{i}", 0.05, [], {})) for i in range(2)]
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     waiters = [asyncio.create_task(_hold(s, "openai", f"w{i}", 0.05, [], {})) for i in range(6)]
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     # Holders first: their slots free (and are handed out) before the cancelled
     # waiters have run their own clean-up, which is the window the bug needed
     for t in holders + waiters:
@@ -162,11 +162,11 @@ async def test_random_load_never_exceeds_caps_or_leaks(seed):
                 violations.append(f"{principal} over 3")
             if s.in_use() > 4:
                 violations.append("global over 4")
-            await asyncio.sleep(r.random() / 100)
+            await asyncio.sleep(r.random() / 100)  # clock: test_slow_peer
 
     tasks = [asyncio.create_task(job()) for _ in range(120)]
     for _ in range(40):  # cancel random tasks, waiting or running
-        await asyncio.sleep(r.random() / 200)
+        await asyncio.sleep(r.random() / 200)  # clock: test_slow_peer
         r.choice(tasks).cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     assert violations == []
@@ -199,7 +199,7 @@ async def test_a_call_with_time_to_wait_queues():
     s = _full()
     loop = asyncio.get_running_loop()
     task = asyncio.create_task(s.acquire("openai", "a", start_by=loop.time() + 5))
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     assert not task.done()
     s.release("openai", "x")
     await task
@@ -224,7 +224,7 @@ async def test_predicted_wait_follows_real_slot_times():
     assert s.predicted_wait("openai") == pytest.approx(3.3)
     for _ in range(40):
         async with s.slot("openai", "a"):
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.01)  # clock: test_timing
     assert s.predicted_wait("openai") < 0.1
 
 
@@ -253,10 +253,10 @@ async def test_waiters_are_shed_as_soon_as_a_slow_call_shows_they_cant_start_in_
     start_by = loop.time() + 1.0
     waiters = [asyncio.create_task(s.acquire("openai", f"w{i}", start_by=start_by))
                for i in range(6)]
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     assert len([w for q in s._waiting.values() for w in q]) == 6  # all queued
     s.release("openai", "x", held_s=10.0)  # slot time now ~1.0 s
-    await asyncio.sleep(0.01)
+    await asyncio.sleep(0.01)  # clock: test_timing
     # w0 got x's slot; w1 (wait ~0.5 s) can still start by its start_by; w2-w5 can't
     assert waiters[0].done() and waiters[0].exception() is None
     assert not waiters[1].done()

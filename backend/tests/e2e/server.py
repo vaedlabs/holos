@@ -91,7 +91,7 @@ def reset(url: str) -> None:
     server.dispose()
     engine = create_engine(target)
     with engine.begin() as conn:
-        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))  # clock: test_scaled_limit
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
     engine.dispose()

@@ -308,6 +308,7 @@ class ResilientProvider:
                 if not exc.retryable or attempt == MAX_RETRIES or breaker.state != "closed":
                     raise
                 wait = exc.retry_after or 0.0
+                # clock: stage_deadlines
                 if self._left(plan) - wait < plan.speed.p95 + TIMEOUT_OVERSHOOT_S:
                     raise  # no time for a retry to succeed: give the route up now
                 _trace(plan).step("still_working", outcome="retry", detail=plan.kind)
@@ -383,7 +384,7 @@ class ResilientProvider:
                 else:
                     _trace(plan).step("backup_skipped", outcome=backup, detail=plan.kind)
             pending = set(tasks)
-            while pending:
+            while pending:  # ends: each task's end
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     if task.exception() is None:
@@ -521,7 +522,7 @@ class ResilientProvider:
         headers at STALL_FIRST_S or its deadline, after them on a gap between events."""
         task = asyncio.ensure_future(request)
         try:
-            while True:
+            while True:  # ends: the call's end, model_headers_wait or model_gap
                 if watch.last_event is None:  # set with opened
                     silent_until = min(watch.started + self._stall_first_s, deadline)
                 else:

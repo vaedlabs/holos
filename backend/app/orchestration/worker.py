@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 # A job still running past the request deadline and its grace is stuck, on the database or
 # on something with no code: it is cancelled at its await and the person's stream ends with
 # `unavailable`. Cancelling a wait on a silent database takes psycopg up to 10 s more (D093)
-DEADLINE_GRACE_S = speeds.DEADLINE_GRACE_S
+DEADLINE_GRACE_S = speeds.DEADLINE_GRACE_S  # clock: request_deadline
 
 _running: set[asyncio.Task[None]] = set()
 # Since the last settle(): which tasks ended badly, and how. Bounded: in a running server only
@@ -111,7 +111,7 @@ def waiting_at(task: asyncio.Task[Any] | None) -> str:
     own stack shows only the outermost one)."""
     steps = []
     awaiting = task.get_coro() if task is not None else None
-    while awaiting is not None:
+    while awaiting is not None:  # ends: the await chain's end
         frame = getattr(awaiting, "cr_frame", None) or getattr(awaiting, "ag_frame", None) \
             or getattr(awaiting, "gi_frame", None)
         if frame is not None:
@@ -134,7 +134,7 @@ async def settle() -> list[str]:
     """Wait until every spawned task has ended, by its own end, not a clock; the ones that
     ended by a cancel or an exception since the last call, with how (tests and the evals
     read them)."""
-    while pending := set(_running):
+    while pending := set(_running):  # ends: every spawned task's end
         await asyncio.wait(pending)
     problems = list(_ended_badly)
     _ended_badly.clear()
@@ -206,9 +206,9 @@ async def _within_deadline(job: ChatJob, work: Callable[[], Awaitable[None]],
     # A length of time, not `timeout_at`: the job's deadline is on time.monotonic()'s clock, and
     # the loop's own (uvloop's, under uvicorn) is another, so an absolute one would be wrong
     left = max(job.deadline + DEADLINE_GRACE_S - time.monotonic(), 0)
-    scope = asyncio.timeout(left)
+    scope = asyncio.timeout(left)  # clock: request_deadline
     # The person at that moment: the cancellation itself can take psycopg 10 s (D093)
-    told = asyncio.get_running_loop().call_later(left, tell)
+    told = asyncio.get_running_loop().call_later(left, tell)  # clock: request_deadline
     try:
         async with scope:
             await work()

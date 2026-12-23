@@ -47,7 +47,7 @@ def test_no_tool_blocks_the_loop(caplog):
 
 def test_the_check_catches_a_blocking_tool(caplog):
     async def blocking(args, ctx):
-        time.sleep(0.1)  # a synchronous call inside an async tool
+        time.sleep(0.1)  # a synchronous call inside an async tool; clock: test_slow_peer
         return {}
 
     tool = Tool("bad", "read", "", TOOLS["get_recent_logs"].args_model, blocking)
