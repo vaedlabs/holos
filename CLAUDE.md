@@ -14,6 +14,7 @@ A fitness, nutrition and mental-wellbeing coach: FastAPI + Postgres backend (`ba
 ## Hard rules
 
 - Avoid using  `feat:`/`fix:` before v1.0.0
+- Branches: work branches off `dev` and merges into `dev` by PR; `dev` merges into `main` by PR. `dev` is permanent and protected (E096).
 - Before building a step: a TL;DR (what, why, how, where) for the owner's approval.
 - Never change a value in `backend/app/config/limits.py`, `guardrails/rules.yaml` or `guardrails/catalogue.yaml` without the owner.
 - `contracts/` is generated: change the Pydantic models or rules, then run the generator.
