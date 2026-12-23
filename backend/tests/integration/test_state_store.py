@@ -16,9 +16,11 @@ from sqlalchemy import text
 from app.config import limits
 from app.data.engine import make_async_engine
 from app.data.state_store import SpendKey, StateStore, hash_session_id
+from app.data.stream_store import held_s
 from app.models import NutritionLog
 
 from .conftest import TEST_URL
+from .workers import OtherProcess
 
 DAY = datetime(2026, 10, 25, tzinfo=UTC)
 
@@ -90,54 +92,64 @@ async def test_session_mode_must_match_user(store, user_id):
         await store.create_session("account", "ipk")
 
 
-# --- Leases ---
+# --- Leases (R24: held while the worker's lock is, to the request deadline at most) ---
 
 
-async def test_two_concurrent_acquires_one_wins(store):
-    results = await asyncio.gather(*(store.acquire_lease("user:1", f"t{i}") for i in range(2)))
-    assert sorted(r.acquired for r in results) == [False, True]
-    loser = next(r for r in results if not r.acquired)
-    assert 1 <= loser.retry_after <= 60
+async def lease(store, key: str, trace: str, worker, ip_key: str | None = None):
+    return await store.admit(key, trace, ip_key=ip_key, worker_key=worker.key)
 
 
-async def test_many_concurrent_acquires_one_wins(store):
-    results = await asyncio.gather(*(store.acquire_lease("user:1", f"t{i}") for i in range(10)))
-    assert sum(r.acquired for r in results) == 1
+async def test_two_concurrent_acquires_one_wins(store, other):
+    results = await asyncio.gather(*(lease(store, "user:1", f"t{i}", other) for i in range(2)))
+    assert sorted(r.admitted for r in results) == [False, True]
+    loser = next(r for r in results if not r.admitted)
+    assert 1 <= loser.retry_after <= held_s()
 
 
-async def test_expired_lease_is_taken_over(store, async_engine):
-    assert (await store.acquire_lease("user:1", "old")).acquired
-    await _sql(async_engine, "UPDATE inflight_leases SET expires_at = now() - interval '1 second'")
-    assert (await store.acquire_lease("user:1", "new")).acquired
+async def test_many_concurrent_acquires_one_wins(store, other):
+    results = await asyncio.gather(*(lease(store, "user:1", f"t{i}", other)
+                                     for i in range(10)))
+    assert sum(r.admitted for r in results) == 1
+
+
+async def test_a_dead_workers_lease_is_taken_over(store, async_engine, other):
+    assert (await lease(store, "user:1", "old", other)).admitted
+    await other.die()
+    alive = await OtherProcess.start(async_engine)
+    try:
+        assert (await lease(store, "user:1", "new", alive)).admitted
+    finally:
+        await alive.die()
     holder = (await _sql(async_engine, "SELECT trace_id FROM inflight_leases")).scalar()
     assert holder == "new"
 
 
-async def test_release_deletes_only_its_own_trace(store, async_engine):
-    assert (await store.acquire_lease("user:1", "mine")).acquired
+async def test_release_deletes_only_its_own_trace(store, other):
+    assert (await lease(store, "user:1", "mine", other)).admitted
     await store.release_lease("user:1", "someone-else")
-    assert not (await store.acquire_lease("user:1", "other")).acquired
+    assert not (await lease(store, "user:1", "other", other)).admitted
     await store.release_lease("user:1", "mine")
-    assert (await store.acquire_lease("user:1", "other")).acquired
+    assert (await lease(store, "user:1", "other", other)).admitted
 
 
-async def test_three_ip_slots_allow_three_and_fourth_fails(store):
-    results = [await store.acquire_lease(f"guest:{i}", f"t{i}", ip_key="ipk") for i in range(4)]
-    assert [r.acquired for r in results] == [True, True, True, False]
+async def test_three_ip_slots_allow_three_and_fourth_fails(store, other):
+    results = [await lease(store, f"guest:{i}", f"t{i}", other, ip_key="ipk")
+               for i in range(4)]
+    assert [r.admitted for r in results] == [True, True, True, False]
     # The refused guest left no principal lease behind (both or neither)
     await store.release_lease("guest:0", "t0", ip_key="ipk")
-    assert (await store.acquire_lease("guest:3", "t3b", ip_key="ipk")).acquired
+    assert (await lease(store, "guest:3", "t3b", other, ip_key="ipk")).admitted
 
 
-async def test_ip_slots_under_concurrency(store):
+async def test_ip_slots_under_concurrency(store, other):
     results = await asyncio.gather(
-        *(store.acquire_lease(f"guest:{i}", f"t{i}", ip_key="ipk") for i in range(8))
+        *(lease(store, f"guest:{i}", f"t{i}", other, ip_key="ipk") for i in range(8))
     )
-    assert sum(r.acquired for r in results) == limits.INFLIGHT_PER_GUEST_IP
+    assert sum(r.admitted for r in results) == limits.INFLIGHT_PER_GUEST_IP
 
 
-async def test_lease_does_not_hold_a_connection(store, async_engine):
-    assert (await store.acquire_lease("user:1", "t")).acquired
+async def test_lease_does_not_hold_a_connection(store, async_engine, other):
+    assert (await lease(store, "user:1", "t", other)).admitted
     assert async_engine.pool.checkedout() == 0
 
 

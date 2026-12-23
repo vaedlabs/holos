@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import get_settings
-from app.data import watch
+from app.data import liveness, watch
 
 # Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11)
 ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": 5}
@@ -60,7 +60,8 @@ class Work:
         # can tell (Linux and macOS); for the rest, the statement limit does
         first = (f"client_connection_check_interval={CLIENT_CHECK_S * 1000}" if self.long
                  else f"statement_timeout={int(STATEMENT_TIMEOUT_S * 1000)}")
-        return f"-c {first} -c lock_timeout={int(LOCK_TIMEOUT_S * 1000)}"
+        return (f"-c {first} -c lock_timeout={int(LOCK_TIMEOUT_S * 1000)} "
+                f"{liveness.KEEPALIVE_OPTIONS}")
 
     def limit_s(self) -> float | None:
         """Past its own limit and the time a silence takes to show, a statement a person
@@ -76,7 +77,8 @@ LONG = Work(long=True)
 
 
 def _connect_args(work: Work) -> dict[str, Any]:
-    return {"connect_timeout": CONNECT_TIMEOUT_S, "options": work.options()}
+    return {"connect_timeout": CONNECT_TIMEOUT_S, "options": work.options(),
+            **liveness.KEEPALIVE_ARGS}
 
 
 def _watched(conn: Any, work: Work, args: tuple, kwargs: dict[str, Any]) -> Any:

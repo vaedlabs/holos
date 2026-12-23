@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -51,13 +52,16 @@ class Session(Base):
 
 
 class InflightLease(Base):
-    """One request in flight per principal (Plan C.13)."""
+    """One request in flight per principal (Plan C.13). Held while its worker's lock is held
+    and the request deadline (from taken_at) hasn't passed (R24, E097): no TTL."""
 
     __tablename__ = "inflight_leases"
 
     principal_key: Mapped[str] = mapped_column(String(128), primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    worker_key: Mapped[int | None] = mapped_column(Integer)
+    taken_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()"))
 
 
 class PrincipalFlag(Base):
@@ -129,8 +133,8 @@ class ChatRequest(Base):
     client_request_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     trace_id: Mapped[str] = mapped_column(String(64), unique=True)
     user_id: Mapped[int | None] = mapped_column(_user_fk(), index=True)
-    worker: Mapped[str | None] = mapped_column(String(128))
-    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The worker's advisory-lock key (data/liveness.py): its release is the worker's death
+    worker_key: Mapped[int | None] = mapped_column(Integer)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
 

@@ -18,11 +18,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.schemas import AgentName, ChatPayload, HistoryTurn, UserProfile
+from app.data.liveness import WORKER_KEY, WorkerLost, alive_sql
 from app.data.repositories.messages import MessageRepository
 from app.data.repositories.profile import ProfileRepository
 from app.data.state_store import card_states
@@ -93,6 +94,18 @@ async def turn_saved(sessions: Sessions, user_id: int, client_request_id: uuid.U
             ConversationMessage.client_request_id == client_request_id))))
 
 
+async def _still_held(session: AsyncSession) -> None:
+    """A job saves only while its worker's lock is held, checked in the same transaction: a
+    worker called dead (a partition: its lock released, the process still running) must not
+    save a turn the next request may save again (R24, E097 #1)."""
+    key = WORKER_KEY.get()
+    if key is None:
+        return
+    held = await session.scalar(text(f"SELECT {alive_sql(':key')}"), {"key": key})
+    if not held:
+        raise WorkerLost(f"worker key {key} no longer holds its lock")
+
+
 async def save_turn[T](principal: Principal, sessions: Sessions,
                        client_request_id: uuid.UUID, message: str, turn: HistoryTurn,
                        also: Callable[[AsyncSession], Awaitable[T]] | None = None,
@@ -110,6 +123,7 @@ async def save_turn[T](principal: Principal, sessions: Sessions,
     assert user_id is not None  # only an account's turn is saved here
     try:
         async with sessions() as session, session.begin():
+            await _still_held(session)
             if image_key is not None and not await keep_photo(session, image_key):
                 image_key = None  # deleted by the job: never a link to a photo that isn't there
             messages = MessageRepository(session, user_id)

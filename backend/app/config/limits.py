@@ -37,7 +37,8 @@ RESERVE_TOKENS_IN = {"router": 1600, "physical": 8000, "nutrition": 6500,
 INFLIGHT_PER_PRINCIPAL = 1
 INFLIGHT_PER_GUEST_IP = 3
 INFLIGHT_GLOBAL = 32
-LEASE_TTL = timedelta(seconds=60)
+# No lease TTL: a lease is held while its request's worker holds its lock, to the request
+# deadline at most (owner, 23 Dec 2026, R24, E097)
 LLM_SLOTS_PER_PRINCIPAL = 3
 LLM_SLOTS_GLOBAL = 24
 PROVIDER_SLOTS = {"openai": 24, "tavily": 4}

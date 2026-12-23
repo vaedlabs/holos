@@ -51,5 +51,10 @@ LOGGED_NOTE_S = 2.5
 READER = Speed(1.24, 1.80, 2.10, 3.64)
 READER_S = 4.0
 
+# The job's own deadline scope ends this long after the request deadline, for the work that
+# follows it (composing, saving); a request is held (its lease, a follower's wait) until then
+# too. Owner, 2 Dec 2026, E087 (clock: request_deadline)
+DEADLINE_GRACE_S = 5
+
 # The SDK's own timeout ends up to this much late (Part D); our bound doesn't rely on it
 TIMEOUT_OVERSHOOT_S = 0.5

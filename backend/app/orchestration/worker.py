@@ -9,22 +9,22 @@ then, the live one first: `run_job` sends `error` `unavailable` before it cleans
 done-callback does if the job never got that far (R22). Each call the job makes ends by its
 own deadline, the database's limits, or the watcher when the database is lost (watch.py).
 
-While a request runs, a heartbeat every 5 s marks it alive for reconnects
-(`chat_requests.heartbeat_at`) and renews its leases. The lease TTL (60 s, C.13)
-bounds how long a dead worker's lease lasts, not how long a request may run (90 s).
+A request lives while its process holds its worker lock (data/liveness.py): no heartbeat.
+If the process loses its lock while it runs, every job under that key is cancelled at
+once, so its streams end with `unavailable` and it writes nothing more (R24, E097).
 """
 
 import asyncio
 import logging
-import os
-import socket
 import time
-import uuid
+import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
-from app.data.stream_store import HEARTBEAT_S, Event, RequestEnded, StreamStore
+from app.config import speeds
+from app.data.liveness import WORKER_KEY, Liveness, get_liveness
+from app.data.stream_store import Event, RequestEnded, StreamStore
 from app.observability.background import record
 from app.observability.request_id import TRACE_ID
 from app.orchestration.coordinator import ChatJob, run_chat
@@ -33,20 +33,32 @@ from app.orchestration.stream import LiveSink
 
 log = logging.getLogger(__name__)
 
-# The job's own deadline scope ends this long after the request deadline, for the work that
-# follows it (composing, saving). A job still running then is stuck, on the database or on
-# something with no code: it is cancelled at its await and the person's stream ends with
-# `unavailable` (the old hard limit's gap was 5 s). Cancelling a wait on a silent database
-# takes psycopg up to 10 s more (D093). Owner, 2 Dec 2026, E087
-DEADLINE_GRACE_S = 5
-
-WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
+# A job still running past the request deadline and its grace is stuck, on the database or
+# on something with no code: it is cancelled at its await and the person's stream ends with
+# `unavailable`. Cancelling a wait on a silent database takes psycopg up to 10 s more (D093)
+DEADLINE_GRACE_S = speeds.DEADLINE_GRACE_S
 
 _running: set[asyncio.Task[None]] = set()
 # Since the last settle(): which tasks ended badly, and how. Bounded: in a running server only
 # the shutdown reads it, and a long-lived process must not grow with every failed job
 _ended_badly: deque[str] = deque(maxlen=100)
 _draining = False
+# Running chat jobs and the worker key each runs under, to end them if the key's lock is lost
+_jobs: dict[asyncio.Task[Any], int] = {}
+_watched: "weakref.WeakSet[Liveness]" = weakref.WeakSet()
+
+
+def _lock_lost(key: int) -> None:
+    for task, job_key in list(_jobs.items()):
+        if job_key == key:
+            log.error("chat job cancelled: its worker lock was lost (key=%d)", key)
+            task.cancel()
+
+
+def _watch_lock(live: Liveness) -> None:
+    if live not in _watched:
+        live.on_lost(_lock_lost)
+        _watched.add(live)
 
 
 def draining() -> bool:
@@ -90,8 +102,8 @@ async def _end_saved(streams: StreamStore, trace_id: str, tail: list[Event]) -> 
     try:
         await streams.end(trace_id, tail)
     except Exception:
-        log.exception("saved stream not ended: trace=%s; a reconnect ends it when the "
-                      "heartbeat stops", trace_id)
+        log.exception("saved stream not ended: trace=%s; a reconnect ends it once the "
+                      "worker's lock or the request deadline goes", trace_id)
 
 
 def waiting_at(task: asyncio.Task[Any] | None) -> str:
@@ -140,6 +152,7 @@ def _reset_for_tests() -> None:
     global _draining
     _draining = False
     _ended_badly.clear()
+    _jobs.clear()
 
 
 async def run_job(job: ChatJob, services: Services, streams: StreamStore,
@@ -151,9 +164,14 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
     helpers: list[asyncio.Task[Any]] = []
     tail: list[Event] = []  # what the live stream was ended with, if the job broke
 
+    key = job.admitted.worker_key
+    task = asyncio.current_task()
+    if key is not None and task is not None:
+        _watch_lock(get_liveness())
+        _jobs[task] = key
+        WORKER_KEY.set(key)  # save_turn writes only while this key's lock is held
+
     async def work() -> None:
-        await streams.start(trace_id, WORKER_ID)
-        helpers.append(asyncio.create_task(_heartbeat(job, streams)))
         helpers.append(asyncio.create_task(job.composer.still_working()))
         await job.composer.accepted(contract_version)
         await run_chat(job, services)
@@ -184,8 +202,10 @@ async def run_job(job: ChatJob, services: Services, streams: StreamStore,
             await _end_saved(streams, trace_id, tail)
         try:
             await job.admitted.release()
-        except Exception:  # it runs out by itself (60 s, C.13); the trace is still kept
+        except Exception:  # free anyway once the request has ended; the trace is still kept
             log.exception("lease not released: trace=%s", trace_id)
+        if task is not None:
+            _jobs.pop(task, None)
         record(job.store.engine, job.outcome)  # after the response; never delays it
 
 
@@ -212,14 +232,3 @@ async def _within_deadline(job: ChatJob, work: Callable[[], Awaitable[None]],
                   "trace=%s cause=bug", job.admitted.trace_id, exc_info=True)
     finally:
         told.cancel()
-
-
-async def _heartbeat(job: ChatJob, streams: StreamStore) -> None:
-    trace_id = job.admitted.trace_id
-    while True:
-        await asyncio.sleep(HEARTBEAT_S)
-        try:
-            await streams.heartbeat(trace_id)
-            await job.store.renew_leases(trace_id)
-        except Exception:
-            log.warning("heartbeat failed: trace=%s", trace_id, exc_info=True)

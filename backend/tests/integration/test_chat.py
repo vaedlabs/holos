@@ -799,23 +799,12 @@ async def test_a_job_that_ends_within_the_grace_is_not_cut_off(store, async_engi
     assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "busy"
 
 
-async def test_a_long_request_keeps_its_lease_and_says_it_is_still_working(
-        store, async_engine, monkeypatch):
-    monkeypatch.setattr(worker, "HEARTBEAT_S", 0.05)
+async def test_a_long_request_says_it_is_still_working(store, async_engine, monkeypatch):
     monkeypatch.setattr(composer_module, "STILL_WORKING_S", 0.1)
-    renewed = []
-    real = store.renew_leases
-
-    async def renew(trace_id):
-        renewed.append(trace_id)
-        await real(trace_id)
-
-    monkeypatch.setattr(store, "renew_leases", renew)
     models = Models(router=[_route("physical")], physical=[Slow(0.35, _physical("plank"))])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))
     assert "step:still_working" in _names(events)
-    assert len(renewed) >= 3
 
 
 async def test_a_failed_helper_never_keeps_the_lease_or_the_trace(store, async_engine,

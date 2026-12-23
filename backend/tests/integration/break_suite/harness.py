@@ -47,10 +47,9 @@ DEADLINE_GAP_S = 1.0
 TIMES = {
     coordinator: ("ROUTING_DEADLINE_S", "AGENT_DEADLINE_S", "REQUEST_DEADLINE_S",
                   "LOGGED_NOTE_S", "READER_S"),
-    worker: ("HEARTBEAT_S",),
     composer: ("STILL_WORKING_S",),
-    # Not DEAD_AFTER_S: scaled to 0.4 s, a stalled CI runner made a live worker look dead,
-    # and the same request sent twice ended it as interrupted (seed 131). No worker dies here
+    # A worker's death is its lock's release, not a time (R24): nothing to scale. A live
+    # worker once looked dead here when its heartbeat age was scaled to 0.4 s (seed 131)
     stream: ("PING_S",),
     resilient_module: ("TIMEOUT_OVERSHOOT_S", "BASE_DELAY_S", "MAX_DELAY_S"),
     router: ("TIMEOUT_OVERSHOOT_S",),

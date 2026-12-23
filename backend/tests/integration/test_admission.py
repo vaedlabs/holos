@@ -22,6 +22,7 @@ from app.config import limits
 from app.config.settings import Settings, get_settings
 from app.data.engine import make_async_engine
 from app.data.state_store import StateStore
+from app.data.stream_store import held_s
 from app.dependencies import get_db_sessions, get_principal, get_state_store
 from app.middleware import flood
 from app.middleware.flood import FloodLimit, flood_key
@@ -130,7 +131,7 @@ async def test_a_second_request_while_one_is_in_flight_is_429_with_retry_after(s
     first = await admit(me, uuid.uuid4(), store)
     error = await refused(me, store)
     assert (error.status, error.code) == (429, "busy")
-    assert 1 <= error.retry_after <= 60
+    assert 1 <= error.retry_after <= held_s()  # the latest the lease can be held
     await first.release()
     second = await admit(me, uuid.uuid4(), store)
     await second.release()
@@ -184,11 +185,12 @@ async def test_release_never_frees_another_requests_slots(store, async_engine):
     await held_b.release()
 
 
-async def test_over_the_global_in_flight_cap_is_503(store, async_engine):
-    # Every global slot is held by a live request of someone else
+async def test_over_the_global_in_flight_cap_is_503(store, async_engine, other):
+    # Every global slot is held by a live request of someone else, in another process
     for n in range(limits.INFLIGHT_GLOBAL):
-        await sql(async_engine, "INSERT INTO inflight_leases VALUES (:k, :t, now() + "
-                  "interval '50 seconds')", k=f"global:{n}", t=f"other{n}")
+        await sql(async_engine, "INSERT INTO inflight_leases (principal_key, trace_id, "
+                  "worker_key) VALUES (:k, :t, :w)", k=f"global:{n}", t=f"other{n}",
+                  w=other.key)
     me = await guest(store)
     error = await refused(me, store)
     assert (error.status, error.code) == (503, "server_busy")
@@ -268,40 +270,45 @@ async def test_one_principal_at_once_gets_exactly_one_lease(store):
     await admitted[0].release()
 
 
-async def test_a_crashed_request_frees_its_lease_after_60_seconds(store, async_engine):
+async def test_a_crashed_process_frees_its_leases_at_once(store, async_engine, other):
+    """No TTL to wait out (R24): the worker's lock goes with its connection."""
     me = await guest(store)
-    await admit(me, uuid.uuid4(), store)  # never released: the process died
+    await admit(me, uuid.uuid4(), store)  # never released: its process is about to die
+    await sql(async_engine, "UPDATE inflight_leases SET worker_key = :w", w=other.key)
     assert (await refused(me, store)).code == "busy"
-    # Fake clock: 60 seconds later every lease of the dead request has expired
-    await sql(async_engine, "UPDATE inflight_leases SET expires_at = now() - "
-              "interval '1 second'")
+    await other.die()
     held = await admit(me, uuid.uuid4(), store)
-    live = await sql(async_engine, "SELECT principal_key FROM inflight_leases "
-                     "WHERE expires_at > now()")
-    assert len(live) == 3  # the lease, an IP slot and a global slot, all this request's
-    assert me.principal_key in {r[0] for r in live}
+    mine = await sql(async_engine, "SELECT principal_key FROM inflight_leases "
+                     "WHERE trace_id = :t", t=held.trace_id)
+    assert len(mine) == 3  # the lease, an IP slot and a global slot, all this request's
+    assert me.principal_key in {r[0] for r in mine}
+    await held.release()
+
+
+async def test_a_frozen_workers_lease_is_free_after_the_request_deadline(store, async_engine,
+                                                                         other):
+    """Its lock is held (frozen but alive): the request deadline frees it (E097 #2)."""
+    me = await guest(store)
+    await admit(me, uuid.uuid4(), store)
+    await sql(async_engine, "UPDATE inflight_leases SET worker_key = :w", w=other.key)
+    assert (await refused(me, store)).code == "busy"
+    await sql(async_engine, "UPDATE inflight_leases SET taken_at = clock_timestamp() - "
+              "make_interval(secs => :s)", s=held_s() + 1)
+    held = await admit(me, uuid.uuid4(), store)
     await held.release()
 
 
 async def test_slots_left_by_crashed_requests_are_taken_over(store, async_engine):
-    """Every IP slot and every global slot held by expired leases: no wait for the job."""
+    """Every IP slot and every global slot held by a dead worker: no wait for the job."""
     slots = [f"ip:ipk-a:{n}" for n in range(limits.INFLIGHT_PER_GUEST_IP)] + [
         f"global:{n}" for n in range(limits.INFLIGHT_GLOBAL)]
     for slot in slots:
-        await sql(async_engine, "INSERT INTO inflight_leases VALUES (:k, 'dead', now() - "
-                  "interval '1 second')", k=slot)
+        await sql(async_engine, "INSERT INTO inflight_leases (principal_key, trace_id) "
+                  "VALUES (:k, 'dead')", k=slot)  # no worker key: no lock holds it
     held = await admit(await guest(store), uuid.uuid4(), store)
     mine = await sql(async_engine, "SELECT principal_key FROM inflight_leases "
                      "WHERE trace_id = :t", t=held.trace_id)
     assert len(mine) == 3
-    await held.release()
-
-
-async def test_a_lease_lasts_60_seconds(store, async_engine):
-    held = await admit(await guest(store), uuid.uuid4(), store)
-    left = await sql(async_engine, "SELECT max(extract(epoch FROM expires_at - now())) "
-                     "FROM inflight_leases")
-    assert 58 <= left[0][0] <= 60
     await held.release()
 
 
@@ -863,13 +870,14 @@ async def test_calls_at_the_same_moment_cannot_pass_a_cap_together(store, async_
 # --- Locks: deterministic checks (a second connection holds the lock) ---
 
 
-async def test_a_slot_passed_over_keeps_no_lock(store, async_engine):
+async def test_a_slot_passed_over_keeps_no_lock(store, async_engine, other):
     """The deadlock fix: scanning past a taken slot must not lock it until commit."""
-    await sql(async_engine, "INSERT INTO inflight_leases VALUES ('global:0', 'other', "
-              "now() + interval '50 seconds')")
+    await sql(async_engine, "INSERT INTO inflight_leases (principal_key, trace_id, "
+              "worker_key) VALUES ('global:0', 'other', :w)", w=other.key)
     async with async_engine.connect() as scanner, async_engine.connect() as probe:
         await scanner.begin()
-        await store._take_slot(scanner, ["global:0", "global:1"], "mine", "global_slot")
+        await store._take_slot(scanner, ["global:0", "global:1"], "mine", "global_slot",
+                               None)
         # Still inside the scanner's transaction: global:0 must be free to lock
         await probe.begin()
         locked = await probe.execute(text(
@@ -939,7 +947,7 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
         while not stop.is_set():
             rows = await sql(async_engine, "SELECT count(*) FILTER (WHERE principal_key "
                              "LIKE 'global:%'), count(*) FILTER (WHERE principal_key LIKE "
-                             "'ip:net0:%') FROM inflight_leases WHERE expires_at > now()")
+                             "'ip:net0:%') FROM inflight_leases")
             if rows[0][0] > cap or rows[0][1] > 3:
                 violations.append(f"db rows {rows[0]}")
             await asyncio.sleep(0.005)

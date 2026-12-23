@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from app.config import limits
+from app.data.liveness import get_liveness
 from app.data.state_store import Counter, SpendKey, StateStore
 from app.providers.resilient import CircuitBreaker
 from app.routers.errors import ApiError
@@ -63,6 +64,7 @@ class Admitted:
     spend_keys: list[SpendKey]  # every LLM call reserves against these (budget.py)
     search_keys: list[SpendKey]  # every web search reserves a credit against these
     _store: StateStore = field(repr=False)
+    worker_key: int | None = None  # this process's lock key: the request lives while it holds
 
     @property
     def _ip_key(self) -> str | None:
@@ -134,15 +136,20 @@ async def admit(
         raise _refused(full.name, _cap_retry_after(full.name, principal, now))
 
     guest = principal.user_id is None
+    # The process that admits runs the job: its key goes on the claim. Can't be taken (the
+    # database can't be reached): the error ends the request at once (R24)
+    worker_key = await get_liveness().key()
     result = await store.admit(
         principal.principal_key, trace_id,
         ip_key=principal.ip_key if guest else None,
         global_slots=limits.INFLIGHT_GLOBAL,
         counters=_counters(principal),
         claim=(client_request_id, principal.user_id),
+        worker_key=worker_key,
     )
     if not result.admitted:
         retry_after = (SERVER_BUSY_RETRY_S if result.refused_by == "global_slot"
                        else result.retry_after)
         raise _refused(result.refused_by or "global_slot", retry_after)
-    return Admitted(trace_id, principal, keys, search_keys(principal, billing_day, now), store)
+    return Admitted(trace_id, principal, keys, search_keys(principal, billing_day, now), store,
+                    worker_key)

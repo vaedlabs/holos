@@ -99,7 +99,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-async def test_leases_never_double_held(store, async_engine, seed):
+async def test_leases_never_double_held(store, async_engine, seed, other):
     principals = ["guest:a", "guest:b", "guest:c", "guest:d", "guest:e"]
     holders: dict[str, str] = {}
     ip_holders: set[str] = set()
@@ -112,8 +112,8 @@ async def test_leases_never_double_held(store, async_engine, seed):
         for i in range(20):
             principal = r.choice(principals)
             trace = f"w{n}-{i}"
-            result = await store.acquire_lease(principal, trace, ip_key="ipk")
-            if not result.acquired:
+            result = await store.admit(principal, trace, ip_key="ipk", worker_key=other.key)
+            if not result.admitted:
                 assert result.retry_after >= 1
                 continue
             acquired += 1

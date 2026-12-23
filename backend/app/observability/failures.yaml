@@ -726,13 +726,14 @@ failures:
 
   - id: data.left_behind
     layer: data
-    what: A crashed request leaves its lease or slots behind.
+    what: A crashed or frozen process leaves its leases or slots behind.
     cause: none
-    handling: They expire after 60 s and are taken over.
+    handling: A crashed process's go at once, with its lock; a frozen one's after the request deadline (95 s); then they are taken over.
     person_sees: Your last message is still being answered, until then.
     code: busy
     tests:
-      - tests/integration/test_admission.py::test_a_crashed_request_frees_its_lease_after_60_seconds
+      - tests/integration/test_admission.py::test_a_crashed_process_frees_its_leases_at_once
+      - tests/integration/test_admission.py::test_a_frozen_workers_lease_is_free_after_the_request_deadline
       - tests/integration/test_admission.py::test_slots_left_by_crashed_requests_are_taken_over
     seen_live: null
 

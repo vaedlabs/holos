@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 from app.config.settings import get_settings
 from app.data.state_store import StateStore
-from app.data.stream_store import DEAD_AFTER_S, RequestEnded, StreamStore
+from app.data.stream_store import RequestEnded, StreamStore
 from app.dependencies import get_state_store, get_stream_store
 from app.orchestration.composer import Composer, Gated
 from app.orchestration.stream import (
@@ -29,6 +29,7 @@ from app.routers import chat
 from app.routers.errors import ApiError, api_error_handler
 
 from .test_admission import guest, settings
+from .workers import OtherProcess
 
 
 @pytest_asyncio.fixture
@@ -51,11 +52,12 @@ def _app(store, streams) -> FastAPI:
     return app
 
 
-async def _request(store, streams, principal, events: int, final: bool) -> uuid.UUID:
-    """A request with `events` saved events, sent by a real Composer."""
+async def _request(store, streams, principal, events: int, final: bool,
+                   worker: OtherProcess | None = None) -> uuid.UUID:
+    """A request with `events` saved events, sent by a real Composer, run by `worker`."""
     rid = uuid.uuid4()
-    await store.claim_request(principal.principal_key, rid, None, "tr_1")
-    await streams.start("tr_1", "worker-a")
+    await store.claim_request(principal.principal_key, rid, None, "tr_1",
+                              worker.key if worker else None)
     c = Composer("tr_1", "guest", SavedSink(streams, "tr_1", LiveSink()))
     await c.accepted(1)
     for _ in range(events - 1 - final):
@@ -109,10 +111,9 @@ async def test_no_session_is_401(store, streams):
 
 async def test_a_request_whose_worker_died_ends_as_interrupted(store, streams, async_engine):
     me = await guest(store)
-    rid = await _request(store, streams, me, 3, final=False)
-    async with async_engine.begin() as conn:
-        await conn.execute(text("UPDATE chat_requests SET heartbeat_at = now() - "
-                                "make_interval(secs => :s)"), {"s": DEAD_AFTER_S + 1})
+    worker = await OtherProcess.start(async_engine)
+    rid = await _request(store, streams, me, 3, final=False, worker=worker)
+    await worker.die()  # its connection closes: the lock goes with it, nothing to wait for
     response = await _get(_app(store, streams), me, f"/agents/chat/stream/{rid}?after=2")
     assert _seqs(response.text) == [3]
     assert '"code":"interrupted"' in response.text

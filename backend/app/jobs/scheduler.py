@@ -41,8 +41,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import limits
 from app.data import watch
-from app.data.state_store import StateStore
-from app.data.stream_store import StreamStore
+from app.data.state_store import PURGE_LEASES, StateStore
+from app.data.stream_store import StreamStore, held_s
 from app.observability import terms
 from app.observability.request_id import REQUEST_ID
 from app.storage.deletion import retry_deletions
@@ -62,7 +62,7 @@ _GUEST = "(starts_with(key, 'session:') OR starts_with(key, 'ip:'))"
 
 # name -> statement; each deletes the rows past their lifetime (C.11)
 _DELETES = {
-    "leases": "DELETE FROM inflight_leases WHERE expires_at < now()",
+    "leases": PURGE_LEASES,
     # A waiting entry has no expiry (NULL); a decided one is kept a day
     "pending_writes": "DELETE FROM pending_writes WHERE expires_at <= now()",
     "invites": "DELETE FROM invites WHERE expires_at <= now()",
@@ -134,7 +134,8 @@ class Jobs:
     async def _delete(self, sql: str) -> int:
         async with self.engine.begin() as conn:
             result = await conn.execute(text(sql), {
-                "guest": limits.GUEST_SESSION_TTL, "account": ACCOUNT_COUNTERS_KEPT})
+                "guest": limits.GUEST_SESSION_TTL, "account": ACCOUNT_COUNTERS_KEPT,
+                "held": held_s()})
         return result.rowcount
 
     async def _streams(self) -> int:

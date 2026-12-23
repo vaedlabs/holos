@@ -50,7 +50,8 @@ async def keys(engine, statement):
     return sorted(row[0] for row in await sql(engine, statement))
 
 
-async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, async_engine):
+async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, async_engine,
+                                                                        other):
     user = await make_user(async_engine)
     for name, mode, uid, ends in (("guest-old", "guest", None, "-1 second"),
                                   ("guest-new", "guest", None, "1 minute"),
@@ -59,10 +60,13 @@ async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, as
         await sql(async_engine, "INSERT INTO sessions (id_hash, mode, user_id, ip_key, "
                   "expires_at) VALUES (:h, :m, :u, 'ipk', now() + CAST(:e AS interval))",
                   h=name, m=mode, u=uid, e=ends)
-    for key, ends in (("user:1", "-1 second"), ("user:2", "30 seconds"),
-                      ("global:0", "-1 second"), ("ip:k:0", "30 seconds")):
+    # A lease goes when its worker is dead or the request deadline has passed
+    for key, worker, age in (("user:1", None, "0 seconds"), ("user:2", other.key, "0 seconds"),
+                             ("global:0", other.key, "200 seconds"),
+                             ("ip:k:0", other.key, "0 seconds")):
         await sql(async_engine, "INSERT INTO inflight_leases (principal_key, trace_id, "
-                  "expires_at) VALUES (:k, :k, now() + CAST(:e AS interval))", k=key, e=ends)
+                  "worker_key, taken_at) VALUES (:k, :k, :w, now() - CAST(:a AS interval))",
+                  k=key, w=worker, a=age)
     for key, at in (("old", "31 minutes"), ("new", "29 minutes")):
         await sql(async_engine, "INSERT INTO principal_flags (principal_key, crisis_at) "
                   "VALUES (:k, now() - CAST(:a AS interval))", k=key, a=at)

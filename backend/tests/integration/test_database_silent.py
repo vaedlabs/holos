@@ -15,7 +15,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.config.limits import PHOTO_HELD
 from app.data import engine as engines
-from app.data import watch
+from app.data import liveness, watch
 from app.data.engine import INTERACTIVE, LONG, Work, make_async_engine, make_sync_engine
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
@@ -337,13 +337,13 @@ async def test_a_chat_turn_gets_its_error_first_then_is_cleaned_up(
         return real_end(self, trace_id)
 
     monkeypatch.setattr(worker.LiveSink, "end", end)
-    real_start = StreamStore.start
+    real_append = StreamStore.append
 
-    async def start(self, trace_id, worker_id):
-        proxy.frozen = when == "start"
-        await real_start(self, trace_id, worker_id)
+    async def append(self, *args, **kwargs):  # "start": the first save, its accepted event
+        proxy.frozen = proxy.frozen or when == "start"
+        return await real_append(self, *args, **kwargs)
 
-    monkeypatch.setattr(StreamStore, "start", start)
+    monkeypatch.setattr(StreamStore, "append", append)
 
     async def run_chat(job, services):
         proxy.frozen = True
@@ -408,9 +408,10 @@ async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, async_eng
     monkeypatch.undo()
     # The lock goes with the dropped connection's transaction, when the server notices it
     # gone (its own time, not at once: D095); a run before then skips, as it should
+    # (a process's own worker lock, in its namespace, is not the job's)
     while await sql(async_engine, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
-                    "AND database = (SELECT oid FROM pg_database "
-                    "WHERE datname = current_database())") != [(0,)]:
+                    "AND classid <> :ns AND database = (SELECT oid FROM pg_database "
+                    "WHERE datname = current_database())", ns=liveness.NS) != [(0,)]:
         await asyncio.sleep(0.01)
     assert await Jobs(through, Images()).run_once() is not None  # the lock was let go
 
@@ -418,7 +419,7 @@ async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, async_eng
 async def test_trace_writes_and_shutdown_end(proxy, through, caplog):
     proxy.frozen = True
     background.record(through, Outcome(Trace(uuid.uuid4().hex), None, None))
-    worker.spawn(StreamStore(through).heartbeat("tr_x"))
+    worker.spawn(StreamStore(through).end("tr_x", []))
     await worker.drain()
     await background.settled()
     assert "trace not stored" in caplog.text
@@ -441,8 +442,8 @@ async def test_what_was_being_saved_when_the_job_broke_goes_out_and_is_saved_the
     me = await guest(state)
     async with async_engine.begin() as conn:
         await conn.execute(text(
-            "INSERT INTO chat_requests (trace_id, principal_key, client_request_id, "
-            "heartbeat_at) VALUES ('tr_seq', :k, :r, now())"),
+            "INSERT INTO chat_requests (trace_id, principal_key, client_request_id) "
+            "VALUES ('tr_seq', :k, :r)"),
             {"k": me.principal_key, "r": uuid.uuid4()})
     live, saved = LiveSink(), StreamStore(async_engine)
     sink = SavedSink(StreamStore(through), "tr_seq", live)

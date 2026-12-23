@@ -6,7 +6,8 @@
 #   kept      a silent stage or the promise to the person: approved, value and case below
 #   rule      time is the product rule itself (how long data or a session lasts)
 #   calendar  date arithmetic on the person's dates, not a wait (exempt from the scan)
-#   remove    replaced by a signal or a count in R24; `by` names the replacement
+#   remove    to be replaced by a signal or a count in R24; `by` names the replacement
+#   removed   replaced; `by` names what replaced it (the entry stays as the record)
 #   fake      the fake provider's simulated delays (LLM_MODE=fake and tests), never in production
 #
 # R24 step 1 (23 Dec 2026): the inventory. From step 4 a CI test (tests/unit/test_no_clocks.py)
@@ -16,8 +17,8 @@
 clocks:
   # --- The promise to the person (E097 #6: an answer started, or an error, within 90 s) ---
   - id: request_deadline
-    where: app/config/limits.py REQUEST_DEADLINE_S; app/orchestration/worker.py DEADLINE_GRACE_S, the job's timeout scope and its call_later
-    decides: a turn that has neither started an answer nor failed by 90 s (+ 5 s grace) ends with unavailable
+    where: app/config/limits.py REQUEST_DEADLINE_S; app/config/speeds.py DEADLINE_GRACE_S; app/orchestration/worker.py the job's timeout scope and its call_later; app/data/stream_store.py held_s (a frozen worker's lease and stream end at it)
+    decides: a turn that has neither started an answer nor failed by 90 s (+ 5 s grace) ends with unavailable; a lease or stream whose worker froze with its lock held is free at the same time
     why: the end of anything nobody foresaw; time is the promise
     value: 90 s + 5 s
     status: kept
@@ -108,7 +109,7 @@ clocks:
     status: kept
     approved: owner, E097 #7
   - id: db_keepalive
-    where: connection options, set in step 2 (tcp_keepalives_idle, _interval, _count, tcp_user_timeout; libpq keepalives on the client)
+    where: app/data/liveness.py KEEPALIVE_OPTIONS (server tcp_keepalives_idle, _interval, _count, tcp_user_timeout), KEEPALIVE_ARGS (libpq keepalives on the client)
     decides: a host that vanished without closing its connection
     why: no packet comes from a host without power or network (E097 #1)
     value: about 25 s
@@ -216,16 +217,16 @@ clocks:
   # --- Removed in R24 (E097) ---
   - id: heartbeat
     where: app/data/stream_store.py HEARTBEAT_S, DEAD_AFTER_S; app/orchestration/worker.py the heartbeat loop
-    by: the worker's advisory lock (step 2)
-    status: remove
+    by: the worker's advisory lock, released when its connection closes (step 2, app/data/liveness.py)
+    status: removed
   - id: lease_ttl
     where: app/config/limits.py LEASE_TTL; app/data/state_store.py renew and the lease upserts
-    by: the holder's lock in the upsert, and the deadline backstop (step 2; owner approved removal 23 Dec 2026)
-    status: remove
+    by: the holder's lock in the upsert, and the request_deadline backstop (step 2; owner approved removal 23 Dec 2026)
+    status: removed
   - id: stream_poll
     where: app/orchestration/stream.py POLL_S
-    by: LISTEN/NOTIFY (step 2)
-    status: remove
+    by: LISTEN/NOTIFY on holos_stream, and the worker's lock for its death (step 2)
+    status: removed
   - id: still_working
     where: app/orchestration/composer.py STILL_WORKING_S
     by: a step on a retry or the fallback (step 3, E097 #4)

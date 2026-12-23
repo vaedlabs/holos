@@ -36,7 +36,7 @@ async def shutdown(app: FastAPI) -> None:
     traces are written (Plan C.5, Part E #34); uvicorn waits for this before the process
     exits. In this order: the jobs stop, the chat requests drain, the trace writes settle, and
     last the database watcher, which is what ends any of them on a lost database (R22)."""
-    from app.data import watch
+    from app.data import liveness, watch
     from app.jobs import scheduler
     from app.observability import background
     from app.orchestration import worker
@@ -48,6 +48,8 @@ async def shutdown(app: FastAPI) -> None:
     logger.info("shutdown: chat requests drained")
     await background.settled()
     logger.info("shutdown: trace writes settled")
+    # Its lock's release tells other processes this one is gone, at once (R24)
+    await liveness.get_liveness().close()
     await asyncio.to_thread(watch.stop)  # it may be mid-ask
 
 

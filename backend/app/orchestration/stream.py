@@ -7,7 +7,8 @@
 
 Every event is saved before it is sent (`SavedSink`), except the error that ends a job which
 broke (`LiveSink.end`: the person first, R22), so a reconnect from any worker
-replays what was missed and then follows the live ones from the database. If the
+replays what was missed and then follows the live ones from the database, woken by a
+NOTIFY, the worker's death or the request deadline, never a poll (R24, E097). If the
 database can't save an event, the person still gets it live; the request is just no
 longer resumable (logged). A crisis stream is sent without saving (C.16).
 """
@@ -20,13 +21,13 @@ from typing import Any
 
 from fastapi.responses import StreamingResponse
 
+from app.data.liveness import Liveness, get_liveness
 from app.data.stream_store import Event, RequestEnded, StreamStore
 from app.orchestration.composer import ERRORS
 
 log = logging.getLogger(__name__)
 
-PING_S = 15
-POLL_S = 0.25
+PING_S = 15  # clock: stream_ping
 HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
 _END = object()
 INTERRUPTED = {"code": "interrupted", "message": ERRORS["interrupted"]}
@@ -111,29 +112,63 @@ class SavedSink:
 
 
 async def follow(store: StreamStore, trace_id: str, after: int,
-                 poll_s: float = POLL_S) -> AsyncIterator[Event]:
+                 live: Liveness | None = None) -> AsyncIterator[Event]:
     """A reconnect: the saved events after `after`, then new ones as they are saved,
-    until the terminal event. A request whose worker is gone ends as `interrupted`."""
+    until the terminal event. It waits for a NOTIFY of the trace, the death of the worker
+    running it (another process's: this process's own jobs end their streams themselves),
+    or the request deadline. A request whose worker is gone ends as `interrupted`; one still
+    open past the deadline and its grace (a worker frozen but alive) as `unavailable`."""
+    live = live or get_liveness()
+    await live.key()  # LISTEN is on the lock's connection: it must be open to wake us
     last_read = False
-    while True:
-        events = await store.after(trace_id, after)
-        for event in events:
-            yield event
-            after = event[0]
-            if event[1] in ("done", "error"):
-                return
-        if not events:
-            if last_read:
-                return  # its events have expired (10 minutes)
-            ended = await store.interrupt(trace_id, {"trace_id": trace_id, **INTERRUPTED})
-            if ended is not None:
-                yield ended
-                return
-            if await store.finished(trace_id):
-                # It may have saved its last events since the read above: read once more
-                last_read = True
-                continue
-            await asyncio.sleep(poll_s)
+    death: asyncio.Task[None] | None = None
+    with live.changes(trace_id) as changed:
+        try:
+            while True:
+                changed.clear()  # before reading: a NOTIFY during the read wakes the wait
+                events = await store.after(trace_id, after)
+                for event in events:
+                    yield event
+                    after = event[0]
+                    if event[1] in ("done", "error"):
+                        return
+                if events:
+                    continue
+                if last_read:
+                    return  # its events have expired (10 minutes)
+                holder = await store.holder(trace_id)
+                if holder is None:
+                    return
+                if holder.finished:
+                    # It may have saved its last events since the read above: read once more
+                    last_read = True
+                    continue
+                if not holder.alive or holder.seconds_left <= 0:
+                    ended = await store.interrupt(
+                        trace_id, {"trace_id": trace_id, **INTERRUPTED},
+                        {"trace_id": trace_id, **UNAVAILABLE})
+                    if ended is not None:
+                        yield ended
+                        return
+                    continue  # it ended meanwhile: read its last events
+                if live.held() is None:
+                    await live.key()  # the lock's connection was lost: listen again first
+                    continue
+                waits: set[asyncio.Future[Any]] = {asyncio.ensure_future(changed.wait())}
+                if holder.worker_key is not None and holder.worker_key != live.held():
+                    if death is None:
+                        death = asyncio.ensure_future(live.death(holder.worker_key))
+                    waits.add(death)
+                # The request deadline is the last end of a wait (clock: request_deadline)
+                done, _ = await asyncio.wait(waits, timeout=holder.seconds_left,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                for waiting in waits - {death}:
+                    waiting.cancel()
+                if death is not None and death in done:
+                    death.result()  # a lost connection raises here: the stream ends with it
+        finally:
+            if death is not None:
+                death.cancel()
 
 
 async def with_pings(events: AsyncIterator[Event], ping_s: float = PING_S
