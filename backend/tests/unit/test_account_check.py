@@ -101,6 +101,20 @@ async def test_requests_during_the_check_are_refused_at_once():
     assert (await first).parsed == OK.parsed and len(fake.calls) == 2
 
 
+@pytest.mark.parametrize("answer", [OK, AccountFailure("401", "openai")])
+async def test_the_check_runs_alone_and_a_refusal_is_its_error(answer):
+    rp, fake, breaker, clock = _make([answer], unchecked=True)
+    if isinstance(answer, AccountFailure):
+        with pytest.raises(AccountFailure):
+            await rp.check_account(_plan(clock))
+        assert breaker.account and breaker.state == "open"
+    else:
+        await rp.check_account(_plan(clock))
+        assert breaker.state == "closed"
+    assert len(fake.calls) == 1 and fake.calls[0].options.max_output_tokens == CHECK_TOKENS
+    assert not breaker.unchecked
+
+
 async def test_the_check_is_on_the_trace_and_keeps_its_own_speed():
     from app.observability.tracer import Trace
 
