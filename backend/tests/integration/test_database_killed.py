@@ -3,6 +3,8 @@ up, the connections are gone at once. Each is an error the moment it's used, nev
 (no clock of the test's: a wait would hang, and the run's guard names it). The person gets
 a clear end, the lease is freed, and the next request is served."""
 
+import asyncio
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -41,12 +43,18 @@ async def test_connections_killed_mid_coach_call(store, async_engine, engine, wh
     models = Models(router=[_route("physical")] * 2, physical=[_physical("glute_bridge")] * 2)
     coach = models.fakes["physical"]
     real_generate = coach.generate
-    killed: list[int] = []
+    killed: list[asyncio.Task[int]] = []
+
+    async def kill() -> int:
+        count = await _kill(async_engine, WHICH[which])
+        engine.dispose()  # the clean-up fixture's pooled connection was one of them
+        return count
 
     async def generate(*args, **kwargs):
         if not killed:
-            killed.append(await _kill(async_engine, WHICH[which]))
-            engine.dispose()  # the clean-up fixture's pooled connection was one of them
+            # Its own task: the lost lock cancels this job, maybe before the kill's reply
+            killed.append(asyncio.ensure_future(kill()))
+            await asyncio.shield(killed[0])
         return await real_generate(*args, **kwargs)
 
     coach.generate = generate  # type: ignore[method-assign]
@@ -55,7 +63,7 @@ async def test_connections_killed_mid_coach_call(store, async_engine, engine, wh
     events = _events(await _post(app, me, _payload()))
     await worker.settle()
     key = get_liveness().held()
-    assert killed[0] >= 1
+    assert await killed[0] >= 1
     if which == "the work's":  # the lock held: the pool reconnects, the turn goes on
         assert _names(events)[-1] == "done" and key is not None
     else:  # the lock gone: its jobs are ended at once, and it is let go
