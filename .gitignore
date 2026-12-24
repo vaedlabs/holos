@@ -27,4 +27,8 @@ coverage.xml
 # Runtime data
 uploads/
 uploads-e2e/
+uploads-verify/
 *.log
+
+# verify-holos runs: logs and evidence (.claude/skills/verify-holos)
+/.verify/

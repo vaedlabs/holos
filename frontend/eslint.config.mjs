@@ -4,8 +4,8 @@ import nextCoreWebVitals from 'eslint-config-next/core-web-vitals'
 const config = [
   ...nextCoreWebVitals,
   // Downloads/ holds third-party source kept only as a reference while porting (R7)
-  // The e2e build (.next-e2e, P5.5) and Playwright's results are output, like .next/
-  { ignores: ['coverage/', 'Downloads/', '.next-e2e/', 'test-results/', 'playwright-report/'] },
+  // The e2e and verify-holos builds (.next-e2e, P5.5) and Playwright's results are output, like .next/
+  { ignores: ['coverage/', 'Downloads/', '.next-e2e/', '.next-verify/', 'test-results/', 'playwright-report/'] },
 ]
 
 export default config
