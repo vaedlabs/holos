@@ -47,7 +47,7 @@ Cause = Literal[
 ]
 CAUSES: frozenset[str] = frozenset(get_args(Cause))
 Outcome = Literal["running", "ok"] | Cause
-Role = Literal["first", "retry", "backup", "fallback"]
+Role = Literal["first", "retry", "backup", "fallback", "check"]
 
 
 def cause_of(exc: BaseException) -> Cause:

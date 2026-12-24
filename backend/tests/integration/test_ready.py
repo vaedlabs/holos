@@ -13,10 +13,13 @@ from sqlalchemy import event
 from app import main
 from app.config.limits import READY_TIMEOUT_S
 from app.data.engine import get_async_engine, make_async_engine
+from app.orchestration.services import get_chat_breaker
+from app.providers.resilient import CircuitBreaker
 
 
-async def _get_ready(engine):
+async def _get_ready(engine, breaker=None):
     main.app.dependency_overrides[get_async_engine] = lambda: engine
+    main.app.dependency_overrides[get_chat_breaker] = lambda: breaker or CircuitBreaker()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
                                      base_url="http://test") as client:
@@ -25,6 +28,7 @@ async def _get_ready(engine):
             return response, time.perf_counter() - began
     finally:
         main.app.dependency_overrides.pop(get_async_engine, None)
+        main.app.dependency_overrides.pop(get_chat_breaker, None)
 
 
 def _closed_port() -> int:
@@ -88,3 +92,17 @@ async def test_not_responding_after_the_limit_when_nothing_comes_back(silent_por
     assert response.json() == {"code": "db_not_responding",
                                "message": "The database didn't answer in time."}
     assert READY_TIMEOUT_S <= took < READY_TIMEOUT_S + 1.5  # the limit, not the 5 s connect timeout
+
+
+async def test_ready_names_a_refused_ai_account_and_stays_ready(async_engine):
+    """R24 step 5.8: the crisis replies and the database need no model, so the process
+    stays in; the body says why coaching is off."""
+    breaker = CircuitBreaker()
+    breaker.trip_account("openai")
+    response, _ = await _get_ready(async_engine, breaker)
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "ai_service": "account_refused"}
+    assert breaker.allow()  # the next request's check is the trial
+    breaker.record_success()  # it passed
+    response, _ = await _get_ready(async_engine, breaker)
+    assert response.json() == {"status": "ready"}
