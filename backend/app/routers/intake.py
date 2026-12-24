@@ -102,7 +102,7 @@ class _ChatParser(MultiPartParser):
 async def _counted(request: Request) -> AsyncGenerator[bytes, None]:
     """The body, stopped as soon as it passes the cap, whatever Content-Length said."""
     received = 0
-    async for chunk in request.stream():
+    async for chunk in request.stream():  # ends: the request body's end
         received += len(chunk)
         if received > limits.REQUEST_BODY_BYTES:
             raise _too_large("request", limits.REQUEST_BODY_BYTES)

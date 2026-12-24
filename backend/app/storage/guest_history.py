@@ -85,6 +85,7 @@ def _pairs(history: list[HistoryTurn]) -> list[tuple[int, HistoryTurn, HistoryTu
     the run."""
     pairs = []
     i = len(history) - 2
+    # ends: a count: the history's turns
     while i >= 0 and history[i].role == "user" and history[i + 1].role == "assistant":
         pairs.append((i, history[i], history[i + 1]))
         i -= 2

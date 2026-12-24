@@ -63,7 +63,7 @@ def test_the_crud_sessions_come_from_their_own_pool(monkeypatch):
         assert engine is get_sync_engine()
         assert engine.pool.size() == SYNC_POOL["pool_size"]
         assert engine.pool._max_overflow == SYNC_POOL["max_overflow"]
-        assert engine.pool._timeout == SYNC_POOL["pool_timeout"]
+        assert engine.pool._timeout == SYNC_POOL["pool_timeout"]  # clock: test_scaled_limit
         sessions.close()
     finally:
         get_sync_engine.cache_clear()

@@ -206,7 +206,7 @@ def _cue_length(words: list[str], i: int, cues: list[tuple[str, ...]]) -> int:
 
 def _negated_before(words: list[str]) -> bool:
     negated, gap, i, last_warning = False, 0, 0, False
-    while i < len(words):
+    while i < len(words):  # ends: a count: the words
         length = _cue_length(words, i, _CUES)
         if length:
             warning = tuple(words[i:i + length]) in _WARNING
@@ -269,9 +269,9 @@ def _share_in_lists(folded: str, found: list[tuple[int, int, bool, bool]]) -> li
 def _share_once(folded: str, found: list[tuple[int, int, bool, bool]],
                 negated: list[bool]) -> None:
     i = 0
-    while i < len(found):
+    while i < len(found):  # ends: a count: the matches
         j, joins = i, []
-        while j + 1 < len(found):
+        while j + 1 < len(found):  # ends: a count: the matches
             gap = folded[found[j][1]:found[j + 1][0]]
             if not _LIST_JOIN.fullmatch(gap):
                 break

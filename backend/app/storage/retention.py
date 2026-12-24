@@ -29,11 +29,13 @@ log = logging.getLogger(__name__)
 KEY = re.compile(r"users/(\d+)/[0-9a-f]{32}\.jpg|images/(\d+)_[0-9a-f]{8}\.jpg")
 _KEY_SQL = r"^(users/[0-9]+/[0-9a-f]{32}\.jpg|images/[0-9]+_[0-9a-f]{8}\.jpg)$"
 
+# clock: data_rules
 _DUE = text("""
     SELECT id, user_id, image_path FROM conversation_messages
     WHERE image_path IS NOT NULL AND image_path ~ :pattern
       AND created_at IS NOT NULL AND created_at < now() - make_interval(days => :days)
     ORDER BY id LIMIT :n FOR UPDATE SKIP LOCKED""")
+# clock: data_rules
 _ODD = text("""
     SELECT count(*) FROM conversation_messages
     WHERE image_path IS NOT NULL AND image_path !~ :pattern

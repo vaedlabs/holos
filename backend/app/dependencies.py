@@ -45,7 +45,8 @@ def get_stream_store() -> StreamStore:
 
 @lru_cache(maxsize=1)
 def get_turnstile() -> Turnstile:
-    return Turnstile(httpx.AsyncClient())
+    # The client's own default made explicit: the same limit as each call's (R24)
+    return Turnstile(httpx.AsyncClient(timeout=None))  # each call passes its own limit
 
 
 def _no_session() -> ApiError:

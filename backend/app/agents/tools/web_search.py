@@ -1,9 +1,11 @@
 """web_search (Plan C.10, C.13, P2.2).
 
-One shared AsyncTavilyClient, basic depth, 5 results, 5 s timeout, a 1-hour cache
+One shared AsyncTavilyClient, basic depth, 5 results, 5 s timeout, a cache per request
 on the normalised query, and a search credit reserved before each real call.
 
-* Cache hit: no call, no credit.
+* Cache hit (the same query again in one message, by any of its coaches): no call, no
+  credit. Per request, not for an hour: a time would decide when an answer is stale
+  (R24, E097 #8), and one message is the span the person sees as one answer.
 * Cap reached (per request, session, IP, account or global): `search_unavailable`
   without a call. The turn is not marked untrusted (C.13).
 * Timeout or error: `search_unavailable`, and the credit counts as used (C.13).
@@ -11,10 +13,6 @@ on the normalised query, and a search credit reserved before each real call.
   logged before the search are said to be held (Part E #52).
 """
 
-import asyncio
-import time
-from collections import OrderedDict
-from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -29,9 +27,7 @@ from app.guardrails.normalise import normalise_text
 from .base import Tool, ToolContext
 from .write import HELD
 
-CACHE_TTL_SECONDS = 3600
-CACHE_MAX_ENTRIES = 500
-TIMEOUT_SECONDS = 5.0
+TIMEOUT_SECONDS = 5.0  # clock: web_search
 MAX_RESULTS = 5
 SNIPPET_CHARS = 300
 
@@ -45,33 +41,9 @@ class SearchClient(Protocol):
 class WebSearch:
     """The search service shared by all requests in a process."""
 
-    def __init__(
-        self,
-        client: SearchClient,
-        store: StateStore | None,
-        clock: Callable[[], float] = time.monotonic,
-    ):
+    def __init__(self, client: SearchClient, store: StateStore | None):
         self._client = client
         self._store = store
-        self._clock = clock
-        self._cache: OrderedDict[str, tuple[float, list[dict[str, str]]]] = OrderedDict()
-
-    def _cached(self, key: str) -> list[dict[str, str]] | None:
-        entry = self._cache.get(key)
-        if entry is None:
-            return None
-        expires, results = entry
-        if expires <= self._clock():
-            del self._cache[key]
-            return None
-        self._cache.move_to_end(key)
-        return results
-
-    def _remember(self, key: str, results: list[dict[str, str]]) -> None:
-        self._cache[key] = (self._clock() + CACHE_TTL_SECONDS, results)
-        self._cache.move_to_end(key)
-        while len(self._cache) > CACHE_MAX_ENTRIES:
-            self._cache.popitem(last=False)
 
     async def search(self, query: str, ctx: ToolContext) -> dict[str, Any]:
         if ctx.searches_used >= limits.SEARCHES_PER_REQUEST:
@@ -79,12 +51,12 @@ class WebSearch:
         ctx.searches_used += 1
 
         key = normalise_text(query)
-        results = self._cached(key)
+        results = ctx.found.get(key)
         if results is None:
             results = await self._fetch(query, ctx)
             if results is None:
                 return UNAVAILABLE
-            self._remember(key, results)
+            ctx.found[key] = results  # at most SEARCHES_PER_REQUEST a coach
         return _answer(results, ctx)
 
     async def _fetch(self, query: str, ctx: ToolContext) -> list[dict[str, str]] | None:
@@ -94,11 +66,9 @@ class WebSearch:
             if reservation is None:
                 return None  # a cap is reached: no call
         try:
-            raw = await asyncio.wait_for(
-                self._client.search(query, search_depth="basic", max_results=MAX_RESULTS,
-                                    timeout=TIMEOUT_SECONDS),
-                timeout=TIMEOUT_SECONDS,
-            )
+            # The SDK's own limit, its only one (it has no "none"): it raises TimeoutError
+            raw = await self._client.search(  # clock: web_search
+                query, search_depth="basic", max_results=MAX_RESULTS, timeout=TIMEOUT_SECONDS)
         except Exception:  # timeout or provider error: the credit is used (C.13)
             return None
         finally:

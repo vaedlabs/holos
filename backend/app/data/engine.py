@@ -18,19 +18,23 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import get_settings
-from app.data import watch
+from app.data import liveness, watch
 
-# Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11)
-ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": 5}
-SYNC_POOL = {"pool_size": 5, "max_overflow": 5, "pool_timeout": 10}
+# Pool sizes are not fixed in the plan; these suit one small server (Plan Part E #11).
+# A wait for a free connection (R24, E097 #8): the async chat path waits, bounded by
+# admission's slots and the request deadline; a plain route fails at once ("Holos is
+# busy"), since nothing else would end its wait
+ASYNC_POOL = {"pool_size": 10, "max_overflow": 5, "pool_timeout": None}  # clock: db_pool
+SYNC_POOL = {"pool_size": 5, "max_overflow": 5, "pool_timeout": 0}  # clock: db_pool
 # Without it, a connection to an unreachable database waits for the OS's TCP
 # timeout (75 s measured); a refused one fails at once either way
-CONNECT_TIMEOUT_S = 5
+CONNECT_TIMEOUT_S = 5  # clock: db_connect
 # Past these, Postgres ends a statement or a lock wait itself, with SQLSTATE 57014 or 55P03,
 # and the caller handles that error (R22). They can't end a wait on a Postgres that went
 # silent: watch.py does. Values: owner to set
-STATEMENT_TIMEOUT_S = 30
-LOCK_TIMEOUT_S = 10
+STATEMENT_TIMEOUT_S = 30  # clock: db_statement
+LOCK_TIMEOUT_S = 10  # clock: db_lock
+# clock: db_client_check
 CLIENT_CHECK_S = 10  # how often Postgres checks that a long statement's app is there
 
 _DRIVER_PREFIXES = ("postgresql+psycopg2://", "postgresql+psycopg://", "postgresql://", "postgres://")
@@ -58,9 +62,11 @@ class Work:
     def options(self) -> str:
         # A long statement whose app died is ended by Postgres, where the server's platform
         # can tell (Linux and macOS); for the rest, the statement limit does
+        # clock: db_client_check; clock: db_statement
         first = (f"client_connection_check_interval={CLIENT_CHECK_S * 1000}" if self.long
                  else f"statement_timeout={int(STATEMENT_TIMEOUT_S * 1000)}")
-        return f"-c {first} -c lock_timeout={int(LOCK_TIMEOUT_S * 1000)}"
+        return (f"-c {first} -c lock_timeout={int(LOCK_TIMEOUT_S * 1000)} "  # clock: db_lock
+                f"{liveness.KEEPALIVE_OPTIONS}")
 
     def limit_s(self) -> float | None:
         """Past its own limit and the time a silence takes to show, a statement a person
@@ -76,7 +82,8 @@ LONG = Work(long=True)
 
 
 def _connect_args(work: Work) -> dict[str, Any]:
-    return {"connect_timeout": CONNECT_TIMEOUT_S, "options": work.options()}
+    return {"connect_timeout": CONNECT_TIMEOUT_S, "options": work.options(),  # clock: db_connect
+            **liveness.KEEPALIVE_ARGS}
 
 
 def _watched(conn: Any, work: Work, args: tuple, kwargs: dict[str, Any]) -> Any:

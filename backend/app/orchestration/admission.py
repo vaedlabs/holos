@@ -13,12 +13,12 @@ in one transaction: the request claim (`chat_requests`), the principal's lease, 
 holds no lease and counts nowhere. Runs before any image is decoded (stage 7).
 """
 
-import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from app.config import limits
+from app.data.liveness import get_liveness
 from app.data.state_store import Counter, SpendKey, StateStore
 from app.providers.resilient import CircuitBreaker
 from app.routers.errors import ApiError
@@ -26,9 +26,10 @@ from app.routers.errors import ApiError
 from .budget import day_start, month_start, search_keys, spend_keys, window_start
 from .principal import Principal, ip_requests_key
 
+# clock: retry_after_hints
 SERVER_BUSY_RETRY_S = 5  # a typical request ends within seconds; a slot frees soon
-MINUTE = timedelta(minutes=1)
-DAY = timedelta(days=1)
+MINUTE = timedelta(minutes=1)  # clock: data_rules
+DAY = timedelta(days=1)  # clock: data_rules
 
 # refusal → (HTTP status, code, message shown in the chat)
 _REFUSALS = {
@@ -63,6 +64,7 @@ class Admitted:
     spend_keys: list[SpendKey]  # every LLM call reserves against these (budget.py)
     search_keys: list[SpendKey]  # every web search reserves a credit against these
     _store: StateStore = field(repr=False)
+    worker_key: int | None = None  # this process's lock key: the request lives while it holds
 
     @property
     def _ip_key(self) -> str | None:
@@ -104,7 +106,7 @@ def _cap_retry_after(name: str, principal: Principal, now: datetime) -> int:
                               + limits.GUEST_IP_WINDOW, now)
     if name == "global_month":
         start = month_start(now)
-        return _seconds_until((start + timedelta(days=32)).replace(day=1), now)
+        return _seconds_until((start + timedelta(days=32)).replace(day=1), now)  # clock: calendar
     return _seconds_until(day_start(now) + DAY, now)  # account, global_day
 
 
@@ -122,10 +124,11 @@ async def admit(
     trace_id: str | None = None,
     breaker: CircuitBreaker | None = None,
 ) -> Admitted:
-    # The provider is failing: refuse at once rather than start a doomed request (C.13)
-    if breaker is not None and (down_for := breaker.retry_after()) is not None:
+    # The provider is failing and a trial call is asking it: refuse at once rather than
+    # start a doomed request (C.13); the next request after the trial goes (R24)
+    if breaker is not None and breaker.refusing():
         raise _refused("provider_account" if breaker.account else "global_slot",
-                      math.ceil(down_for))
+                       SERVER_BUSY_RETRY_S)
     now = datetime.now(UTC)
     trace_id = trace_id or uuid.uuid4().hex
     keys = spend_keys(principal, now)
@@ -134,15 +137,20 @@ async def admit(
         raise _refused(full.name, _cap_retry_after(full.name, principal, now))
 
     guest = principal.user_id is None
+    # The process that admits runs the job: its key goes on the claim. Can't be taken (the
+    # database can't be reached): the error ends the request at once (R24)
+    worker_key = await get_liveness().key()
     result = await store.admit(
         principal.principal_key, trace_id,
         ip_key=principal.ip_key if guest else None,
         global_slots=limits.INFLIGHT_GLOBAL,
         counters=_counters(principal),
         claim=(client_request_id, principal.user_id),
+        worker_key=worker_key,
     )
     if not result.admitted:
         retry_after = (SERVER_BUSY_RETRY_S if result.refused_by == "global_slot"
                        else result.retry_after)
         raise _refused(result.refused_by or "global_slot", retry_after)
-    return Admitted(trace_id, principal, keys, search_keys(principal, billing_day, now), store)
+    return Admitted(trace_id, principal, keys, search_keys(principal, billing_day, now), store,
+                    worker_key)

@@ -28,7 +28,7 @@ async def store(async_engine):
 async def _message(engine, user_id: int, key: str | None, days_old: int | None,
                    text: str = "is this ok?") -> int:
     """A person's message with a photo link, sent `days_old` days ago (None: no date)."""
-    rows = await sql(engine, (
+    rows = await sql(engine, (  # clock: test_data_time
         "INSERT INTO conversation_messages (user_id, role, content, image_path, created_at) "
         "VALUES (:u, 'user', :t, :k, CASE WHEN CAST(:d AS int) IS NULL THEN NULL "
         "ELSE now() - make_interval(days => CAST(:d AS int)) END) RETURNING id"),

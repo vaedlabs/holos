@@ -59,6 +59,8 @@ class TurnEntries:
     """Every coach's tool context in one message, so a cap counts all their entries."""
 
     contexts: list["ToolContext"] = field(default_factory=list)
+    # Search results by normalised query, for the whole message (web_search's cache)
+    found: dict[str, list[dict[str, str]]] = field(default_factory=dict)
 
     def count(self) -> int:
         return sum(len(c.staged_writes) for c in self.contexts)
@@ -91,10 +93,13 @@ class ToolContext:
     tz: ZoneInfo = UTC_ZONE
     # Shared by the coaches of one message (ENTRIES_PER_TURN); None: this context alone
     turn: TurnEntries | None = None
+    # web_search's cache: the message's (turn's) if there is one, else this context's
+    found: dict[str, list[dict[str, str]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.turn is not None:
             self.turn.contexts.append(self)
+            self.found = self.turn.found
 
     def entries_in_turn(self) -> int:
         return self.turn.count() if self.turn is not None else len(self.staged_writes)

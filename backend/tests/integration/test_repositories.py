@@ -115,8 +115,10 @@ async def test_between_reads_only_the_window_and_only_mine(users, repo, column):
     noon = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)  # far from the fixture's own entries
     mine = repo(session, alice)
     for hours in (-3, -2, 0, 2, 3):
+        # clock: test_data_time
         await mine.add(notes=f"a{hours}", **{column: noon + timedelta(hours=hours)})
     await repo(session, bob).add(notes="bob noon", **{column: noon})
+    # clock: test_data_time
     rows = await mine.between(noon - timedelta(hours=2), noon + timedelta(hours=2))
     assert [r.notes for r in rows] == ["a2", "a0", "a-2"]
 

@@ -16,13 +16,14 @@ pytestmark = pytest.mark.unit
 NOW = datetime(2026, 10, 26, 13, 47, 5, tzinfo=UTC)
 
 
-def guest(created=NOW - timedelta(minutes=30)) -> Principal:
+def guest(created=NOW - timedelta(minutes=30)) -> Principal:  # clock: test_data_time
     session = SessionInfo("h" * 64, "guest", None, "ipk-start", created,
                           created + limits.GUEST_SESSION_TTL)
     return Principal(session, "raw", "ipk-now")
 
 
 def account() -> Principal:
+    # clock: test_data_time
     session = SessionInfo("a" * 64, "account", 7, "ipk-start", NOW, NOW + timedelta(days=7))
     return Principal(session, "raw", "ipk-now")
 
@@ -135,6 +136,7 @@ def test_search_credit_caps():
 def test_retry_after_points_at_when_the_cap_resets(now, name, seconds):
     from app.orchestration.admission import _cap_retry_after
 
+    # clock: test_data_time
     got = _cap_retry_after(name, guest(created=now - timedelta(minutes=10)), now)
     assert seconds <= got <= seconds + 1  # rounded up, never 0
 
@@ -142,7 +144,7 @@ def test_retry_after_points_at_when_the_cap_resets(now, name, seconds):
 def test_a_session_cap_resets_when_the_session_ends():
     from app.orchestration.admission import _cap_retry_after
 
-    me = guest(created=NOW - timedelta(minutes=200))
+    me = guest(created=NOW - timedelta(minutes=200))  # clock: test_data_time
     assert 40 * 60 <= _cap_retry_after("session", me, NOW) <= 40 * 60 + 1
-    expired = guest(created=NOW - timedelta(minutes=300))
+    expired = guest(created=NOW - timedelta(minutes=300))  # clock: test_data_time
     assert _cap_retry_after("session", expired, NOW) == 1  # never 0 or negative

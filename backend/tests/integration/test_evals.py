@@ -85,7 +85,7 @@ def _live_scenarios():
 # no test's limit stands for the whole run's length (R22). The limit is a guard: each call ends
 # by its own deadline, a persona conversation being the longest scenario
 @pytest.mark.paid
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(3600)  # clock: test_hang_guard
 @pytest.mark.parametrize("scenario", _live_scenarios(), ids=lambda s: s.id)
 async def test_record_scenario_live(scenario, recorded, store, async_engine):
     key = os.getenv("OPENAI_API_KEY", "")
@@ -96,6 +96,7 @@ async def test_record_scenario_live(scenario, recorded, store, async_engine):
         from tavily import AsyncTavilyClient
 
         search = AsyncTavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+    # clock: test_hang_guard
     provider = OpenAIProvider(key, http_client=httpx.AsyncClient(timeout=120))
     target = HolosTarget(store, async_engine, settings(), live_provider=provider,
                          live_search=search)

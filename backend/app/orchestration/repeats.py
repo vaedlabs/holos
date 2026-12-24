@@ -153,7 +153,7 @@ async def _account_entries(new: Logged, ctx: ToolContext) -> list[Logged]:
     if new.kind == "meal":
         day = new.at.astimezone(ctx.tz).date()
         start = datetime.combine(day, time(), ctx.tz)
-        end = start + timedelta(days=1)
+        end = start + timedelta(days=1)  # clock: calendar
     else:
         start, end = new.at - REPEAT_WINDOW, new.at + REPEAT_WINDOW
     try:

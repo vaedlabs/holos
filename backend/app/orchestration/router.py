@@ -226,7 +226,7 @@ class Router:
                 # Not a conversation reply to make up: once more, then the caller
                 # reports an error (C.5)
                 left = plan.deadline - time.monotonic()
-                if attempt or left < plan.speed.p95 + TIMEOUT_OVERSHOOT_S:
+                if attempt or left < plan.speed.p95 + TIMEOUT_OVERSHOOT_S:  # clock: stage_deadlines
                     raise
         raise AssertionError("unreachable")
 

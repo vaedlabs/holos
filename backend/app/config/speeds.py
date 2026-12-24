@@ -43,13 +43,18 @@ SUMMARY = SMALL_FREE_TEXT
 # back, 20 after a pause), backups on, so p99 is the slowest call. The time limit sits
 # just past p95: about 1 in 20 sentences is dropped, and the record has said it already.
 LOGGED_NOTE = Speed(1.2, 2.2, 2.4, 4.0)
-LOGGED_NOTE_S = 2.5
+LOGGED_NOTE_S = 2.5  # clock: stage_deadlines
 # The mention reader (Part E #59), measured 11 Nov 2026 on 594 reads of 1–4 sentences
 # (prompt version 9, about 6,900 tokens in, nearly all cached). The time limit sits just
 # past p99: a late read leaves the gate its word lists, as before the reader (owner
 # approved, 11 Nov 2026).
 READER = Speed(1.24, 1.80, 2.10, 3.64)
-READER_S = 4.0
+READER_S = 4.0  # clock: stage_deadlines
+
+# The job's own deadline scope ends this long after the request deadline, for the work that
+# follows it (composing, saving); a request is held (its lease, a follower's wait) until then
+# too. Owner, 2 Dec 2026, E087 (clock: request_deadline)
+DEADLINE_GRACE_S = 5
 
 # The SDK's own timeout ends up to this much late (Part D); our bound doesn't rely on it
-TIMEOUT_OVERSHOOT_S = 0.5
+TIMEOUT_OVERSHOOT_S = 0.5  # clock: stage_deadlines

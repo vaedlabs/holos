@@ -33,9 +33,11 @@ Cause = Literal[
     "bad_request",  # the provider refused our request (4xx)
     "account",  # the provider refused our account: key rejected (401/403) or out of credit
     "provider_timeout",  # the HTTP client's own timeout
+    "no_headers",  # streaming: no response headers within the header limit
+    "output_stopped",  # streaming: events stopped for the gap limit, after the headers
+    "deadline_waiting",  # our deadline, before the call answered
+    # Traces from before R24: no deadline cuts a call once it answers now (E097 #6)
     "no_first_output",  # streaming: nothing written within the first-output limit
-    "output_stopped",  # streaming: writing stopped for the gap limit
-    "deadline_waiting",  # our deadline, before the call wrote anything
     "deadline_writing",  # our deadline, while the call was writing
     "malformed",  # the reply didn't parse into the schema
     "truncated",  # the reply was cut off at max_output_tokens

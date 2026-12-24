@@ -199,6 +199,7 @@ async def test_a_display_that_no_longer_validates_shows_as_its_text(store, async
 # --- Pages (C.21) ---
 
 
+# clock: test_data_time
 async def _said(async_engine, user_id, n, start, step=timedelta(minutes=1)) -> None:
     for i in range(n):
         await sql(async_engine, "INSERT INTO conversation_messages (user_id, role, content, "
@@ -211,7 +212,7 @@ async def test_pages_go_back_in_time_order(store, async_engine, clean):
     day = datetime(2026, 11, 10, 9, tzinfo=UTC)
     await _said(async_engine, me.user_id, 44, day)
     # Imported afterwards, from a day before: higher IDs, older times
-    await _said(async_engine, me.user_id, 3, day - timedelta(days=1))
+    await _said(async_engine, me.user_id, 3, day - timedelta(days=1))  # clock: test_data_time
     seen, query, pages = [], "", []
     while True:
         page = await _page(store, async_engine, clean, me, query)
