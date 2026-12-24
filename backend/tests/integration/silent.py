@@ -30,6 +30,10 @@ class SilentProxy:
         self.opens: queue.Queue[int] = queue.Queue()  # each new connection's number
         self.committed = threading.Semaphore(0)  # Postgres answered a COMMIT the proxy held
         self._commits: set[int] = set()  # connections whose held COMMIT awaits its answer
+        # Once the app hangs up, the loop no longer holds a link's task (its socket's reader
+        # is removed, Postgres's protocol holds its reader weakly); unheld, garbage collection
+        # destroys it while it waits for Postgres's answer, and its streams unclosed
+        self._links: set[asyncio.Task] = set()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=lambda: asyncio.run(self._serve()), daemon=True)
         self._thread.start()
@@ -55,6 +59,8 @@ class SilentProxy:
         self.opened += 1
         number = self.opened
         self.opens.put(number)
+        task = asyncio.current_task()
+        self._links.add(task)
         far = None
         try:
             far_reader, far = await asyncio.open_connection(_URL.host or "localhost",
@@ -67,6 +73,7 @@ class SilentProxy:
             for end in (writer, far):
                 if end is not None:
                     end.close()
+            self._links.discard(task)
 
     async def _pipe(self, reader, writer, number, up=False) -> None:
         try:
