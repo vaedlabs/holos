@@ -51,6 +51,7 @@ from .base import (
     GenerateOptions,
     LLMProvider,
     LLMResult,
+    MalformedOutput,
     Message,
     OverBudget,
     ProviderError,
@@ -58,6 +59,7 @@ from .base import (
     ProviderTimeout,
     RateLimited,
     ToolSpec,
+    Turn,
     Usage,
 )
 from .base import ProviderUnavailable as Unavailable
@@ -83,6 +85,12 @@ UNCAPPED = frozenset({"router"})
 # them no gap between events was over 0.75 s (D100; 0.6 s on 29 Oct)
 STALL_FIRST_S = 20.0  # clock: model_headers_wait
 STALL_GAP_S = 5.0  # clock: model_gap
+# The account check (R24 step 5.8, owner's 3a): the least a call can ask for (the
+# Responses API's minimum). A refused key or no credit comes back as an error at once,
+# billed nothing; an accepted one costs these few tokens
+CHECK_TOKENS = 16
+CHECK_KIND = "account_check"  # its own times, apart from the coach's; never backed up
+CHECK_CALL = {"messages": [Turn("user", "ok")], "system": None, "tools": None, "schema": None}
 
 
 @dataclass
@@ -94,6 +102,17 @@ class CircuitBreaker:
     state: str = "closed"  # closed, open, half_open (a trial is running)
     account: bool = False  # opened because the provider refused our account
     bad_in_a_row: int = 0
+    # The account not yet asked since the process started (the live service sets it):
+    # the next request checks it first, so a bad key or no credit shows before any work
+    unchecked: bool = False
+
+    def checks_account(self) -> bool:
+        """This request asks the account first: the first since startup, or the trial of
+        a breaker the account opened. Only one at a time: a trial is one call."""
+        if self.unchecked:
+            self.unchecked = False
+            return True
+        return self.account and self.state == "half_open"
 
     def allow(self) -> bool:
         if self.state == "closed":
@@ -314,6 +333,8 @@ class ResilientProvider:
                 _trace(plan).end(self._record(plan, route, role), exc)
                 raise exc
             try:
+                if breaker.checks_account():
+                    await self._check_account(route, plan, breaker)
                 return await self._attempt(route, plan, call, breaker, role)
             except ProviderError as exc:
                 if not exc.retryable or attempt == MAX_RETRIES or breaker.state != "closed":
@@ -326,6 +347,19 @@ class ResilientProvider:
                 if wait:
                     await self._sleep(wait)  # clock: model_retry_after
         raise AssertionError("unreachable")
+
+    async def _check_account(self, route: Route, plan: CallPlan,
+                             breaker: CircuitBreaker) -> None:
+        """One minimal call before the request's own (owner's 3a). Refused (key or credit):
+        AccountFailure now, and the breaker stays open. Any answer means the account was
+        taken: the breaker closes and the request goes on. Silent or down: that error, as
+        for any call; the header wait ends a check that hangs."""
+        check = Route(route.provider, replace(route.options, max_output_tokens=CHECK_TOKENS))
+        try:
+            await self._attempt(check, replace(plan, kind=CHECK_KIND), CHECK_CALL, breaker,
+                                "check")
+        except (BadRequest, MalformedOutput):
+            pass  # it answered, cut short by the token cap or not: the account is good
 
     async def _attempt(self, route: Route, plan: CallPlan, call: dict[str, Any],
                        breaker: CircuitBreaker, role: Role) -> LLMResult:
@@ -388,7 +422,8 @@ class ResilientProvider:
             answered = streaming and watch.opened is not None
             if not done and not answered:
                 # A slow call without a backup says why on the trace (Part E #39)
-                backup = (await self._backup(route, plan, call, race)
+                backup = ("account_check" if plan.kind == CHECK_KIND
+                          else await self._backup(route, plan, call, race)
                           if breaker.state == "closed" else "breaker_not_closed")
                 if isinstance(backup, asyncio.Task):
                     tasks.append(backup)

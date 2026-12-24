@@ -46,7 +46,7 @@ failures:
     layer: provider
     what: The provider refuses our account, not the request - the API key is rejected (401/403) or the account is out of credit (OpenAI 429 insufficient_quota, or mid-stream an error event of type insufficient_quota, code credit_balance_exhausted).
     cause: account
-    handling: Not retried; the breaker opens at once and one ALERT line is logged; a fallback route may still run; the next request is a trial call, and new messages are refused at admission while it runs.
+    handling: Not retried; the breaker opens at once and one ALERT line is logged; a fallback route may still run. The next request first checks the account with one minimal call (16 output tokens), as does the first request after startup; refused, the person gets the error at once and the coach's call is never sent; answered, the breaker closes and the request goes on. New messages are refused at admission while a check runs, and /ready says ai_service account_refused while the breaker is open (R24 step 5.8).
     person_sees: Holos can't reach its AI service right now. Please try again later.
     code: service_unavailable
     tests:
@@ -59,6 +59,12 @@ failures:
       - tests/integration/test_admission.py::test_an_account_failure_refuses_with_its_own_message
       - tests/integration/test_chat.py::test_an_account_failure_says_the_service_is_unreachable
       - tests/integration/test_chat.py::test_an_account_failure_at_a_coach_says_the_same
+      - tests/unit/test_account_check.py::test_the_first_request_since_startup_checks_the_account_first
+      - tests/unit/test_account_check.py::test_a_refused_account_is_the_persons_error_at_once
+      - tests/unit/test_account_check.py::test_a_good_check_closes_a_breaker_the_account_opened_and_the_request_goes_on
+      - tests/unit/test_account_check.py::test_requests_during_the_check_are_refused_at_once
+      - tests/unit/test_openai_down.py::test_the_first_request_since_startup_finds_a_refused_account_at_once
+      - tests/integration/test_ready.py::test_ready_names_a_refused_ai_account_and_stays_ready
     seen_live: "2026-11-11: credit ran out mid-stream (error event, not a 429); mapped as an outage until Part E #59 fixed it"
 
   - id: provider.server_error
