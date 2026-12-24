@@ -318,6 +318,17 @@ class ResilientProvider:
         assert last is not None
         raise last
 
+    async def check_account(self, plan: CallPlan) -> None:
+        """The account check with no request after it: a start that must fail on a bad key
+        or no credit before anyone uses it (the verify-holos skill). AccountFailure if
+        refused; a provider that is down or silent raises that error, as any call does."""
+        route = self._routes[0]
+        breaker = self._breakers[route.provider.name]
+        breaker.unchecked = False  # asked now: no request needs to ask again
+        if plan.trace is None:
+            plan = replace(plan, trace=Trace("untraced", self._clock))
+        await self._check_account(route, plan, breaker)
+
     def _left(self, plan: CallPlan) -> float:
         return plan.deadline - self._clock()
 
