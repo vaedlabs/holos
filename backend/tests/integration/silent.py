@@ -28,6 +28,8 @@ class SilentProxy:
         self.held = threading.Event()  # traffic waits at the proxy, frozen or dropped
         self.queries = threading.Semaphore(0)  # one per COUNTED statement sent to Postgres
         self.opens: queue.Queue[int] = queue.Queue()  # each new connection's number
+        self.committed = threading.Semaphore(0)  # Postgres answered a COMMIT the proxy held
+        self._commits: set[int] = set()  # connections whose held COMMIT awaits its answer
         self._ready = threading.Event()
         self._thread = threading.Thread(target=lambda: asyncio.run(self._serve()), daemon=True)
         self._thread.start()
@@ -69,12 +71,20 @@ class SilentProxy:
     async def _pipe(self, reader, writer, number, up=False) -> None:
         try:
             while data := await reader.read(65536):
+                if not up and number in self._commits:  # in order: the COMMIT was applied
+                    self._commits.discard(number)
+                    self.committed.release()
                 while self.frozen or number in self.dropped:
                     self.held.set()
+                    if up and b"COMMIT" in data:
+                        self._commits.add(number)
                     await asyncio.sleep(0.01)  # clock: test_slow_peer
                 writer.write(data)
                 await writer.drain()
                 if up and COUNTED in data:
                     self.queries.release()
         finally:
-            writer.close()
+            if up and writer.can_write_eof():  # the app hung up: Postgres still answers
+                writer.write_eof()  # what it was sent, then closes its end
+            else:
+                writer.close()

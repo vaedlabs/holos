@@ -206,16 +206,14 @@ clocks:
     approved: "pending: owner (R24 step 4)"
   - id: test_timing
     where: tests, each tagged line
-    decides: a sleep that lets a request reach a Postgres lock wait (an invite accept, admission's counter row), or waits out a fixed rate window near its end
-    why: Postgres tells no one that a session started waiting on a lock, and the windows are Postgres's now(); every other wait in the tests is an event since R24 step 5.6
+    decides: a request reaching a Postgres lock wait before the test lets the lock go (an invite accept, admission's counter row, a retry's save behind a held turn)
+    why: Postgres tells no one that a session began waiting on a lock; a signal at the statement's send was tried and lost the race (R24 step 5.7). Every other wait in the tests is an event
     status: test
     approved: "pending: owner (R24 step 4)"
   - id: test_poll
-    where: tests, each tagged line
-    decides: a loop that reads Postgres until its own state changes (a dropped session's lock let go, a held COMMIT applied, an idle transaction cleared, a lock waiter)
-    why: Postgres sends no event for these; Holos's own after-the-response work (traces, holds, spawned requests) is awaited by worker.settle and background.settled since R24 step 5.6; each loop is bounded by test_hang_guard
-    status: test
-    approved: "pending: owner (R24 step 4)"
+    where: tests (a dropped session's lock, a held COMMIT, a cut-off transaction, a rate window's end)
+    by: a lock request that Postgres grants as the lock goes, the proxy's signal when Postgres answers the held COMMIT, and a burst run once more when a window's end split it (R24 step 5.7)
+    status: removed
   - id: test_scaled_limit
     where: tests, each tagged line
     decides: an app clock shrunk for a test (pool, lock and statement limits on a test engine, the break suite's scale, the isolation test's speeds)

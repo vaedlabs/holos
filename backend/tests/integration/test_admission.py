@@ -116,11 +116,48 @@ async def leases(engine) -> set[str]:
     return {r[0] for r in await sql(engine, "SELECT principal_key FROM inflight_leases")}
 
 
-async def not_near_window_end(seconds: int, margin: float = 3.0) -> None:
-    """Fixed windows: keep a burst of hits inside one window."""
-    left = seconds - time.time() % seconds
-    if left < margin:
-        await asyncio.sleep(left + 0.1)  # clock: test_timing
+async def in_one_window(engine, burst) -> None:
+    """Runs `burst`, whose hits count in fixed windows of Postgres's now(). One that a
+    window's end split (its rows in two windows: rare, and no event shows the edge coming)
+    runs once more from empty counters; a burst takes seconds, a window a minute or more."""
+    try:
+        await burst()
+        return
+    except AssertionError:
+        if not await sql(engine, "SELECT key FROM rate_counters GROUP BY key "
+                         "HAVING count(DISTINCT window_start) > 1"):
+            raise
+    await sql(engine, "DELETE FROM rate_counters")
+    await sql(engine, "DELETE FROM inflight_leases")
+    await burst()
+
+
+async def test_a_burst_split_by_a_window_end_runs_once_more(async_engine):
+    runs = []
+
+    async def burst():
+        runs.append(len(runs))
+        if runs == [0]:
+            await sql(async_engine, "INSERT INTO rate_counters (key, window_start, count) "
+                      # clock: test_data_time
+                      "VALUES ('k', now() - interval '1 minute', 5), ('k', now(), 1)")
+            raise AssertionError("refused too soon")
+        assert await sql(async_engine, "SELECT count(*) FROM rate_counters") == [(0,)]
+
+    await in_one_window(async_engine, burst)
+    assert runs == [0, 1]
+
+
+async def test_a_failure_in_one_window_is_not_run_again(async_engine):
+    runs = []
+
+    async def burst():
+        runs.append(1)
+        raise AssertionError("a real failure")
+
+    with pytest.raises(AssertionError, match="a real failure"):
+        await in_one_window(async_engine, burst)
+    assert runs == [1]
 
 
 # --- Leases ---
@@ -315,14 +352,17 @@ async def test_slots_left_by_crashed_requests_are_taken_over(store, async_engine
 # --- Request caps ---
 
 
-async def test_six_requests_a_minute_then_429(store):
+async def test_six_requests_a_minute_then_429(store, async_engine):
     me = await guest(store)
-    await not_near_window_end(60)
-    for _ in range(limits.REQUESTS_PER_MINUTE):
-        await (await admit(me, uuid.uuid4(), store)).release()
-    error = await refused(me, store)
-    assert (error.status, error.code) == (429, "too_fast")
-    assert 1 <= error.retry_after <= 60
+
+    async def burst():
+        for _ in range(limits.REQUESTS_PER_MINUTE):
+            await (await admit(me, uuid.uuid4(), store)).release()
+        error = await refused(me, store)
+        assert (error.status, error.code) == (429, "too_fast")
+        assert 1 <= error.retry_after <= 60
+
+    await in_one_window(async_engine, burst)
 
 
 async def test_a_refused_request_counts_nowhere(store, async_engine):
@@ -476,18 +516,21 @@ async def test_the_monthly_budget_says_so(store, async_engine):
 
 async def test_counters_and_leases_survive_an_app_restart(store, async_engine):
     me = await guest(store)
-    await not_near_window_end(60)
-    for _ in range(limits.REQUESTS_PER_MINUTE - 1):
-        await (await admit(me, uuid.uuid4(), store)).release()
-    await admit(me, uuid.uuid4(), store)  # in flight when the app restarts
-    fresh = make_async_engine(TEST_URL)  # a restart: new engine, new pool, new store
-    try:
-        restarted = StateStore(fresh)
-        assert (await refused(me, restarted)).code == "busy"
-        await sql(fresh, "DELETE FROM inflight_leases")
-        assert (await refused(me, restarted)).code == "too_fast"
-    finally:
-        await fresh.dispose()
+
+    async def burst():
+        for _ in range(limits.REQUESTS_PER_MINUTE - 1):
+            await (await admit(me, uuid.uuid4(), store)).release()
+        await admit(me, uuid.uuid4(), store)  # in flight when the app restarts
+        fresh = make_async_engine(TEST_URL)  # a restart: new engine, new pool, new store
+        try:
+            restarted = StateStore(fresh)
+            assert (await refused(me, restarted)).code == "busy"
+            await sql(fresh, "DELETE FROM inflight_leases")
+            assert (await refused(me, restarted)).code == "too_fast"
+        finally:
+            await fresh.dispose()
+
+    await in_one_window(async_engine, burst)
 
 
 async def test_a_duplicate_client_request_id_is_409_before_any_stream(store, async_engine):
@@ -634,15 +677,20 @@ def client_for(app, ip="203.0.113.7") -> httpx.AsyncClient:
                              base_url="http://testserver", headers={"origin": APP})
 
 
-async def test_the_101st_request_in_a_minute_is_429_with_cors_headers(store):
+async def test_the_101st_request_in_a_minute_is_429_with_cors_headers(store, async_engine):
     app = flood_app(store, settings())
-    await not_near_window_end(60, margin=10)
-    async with client_for(app) as c:
-        codes = [(await c.get("/ping")).status_code
-                 for _ in range(limits.FLOOD_REQUESTS_PER_MINUTE)]
-        assert set(codes) == {200}
-        response = await c.get("/ping")
-    assert response.status_code == 429
+    response = None
+
+    async def burst():
+        nonlocal response
+        async with client_for(app) as c:
+            codes = [(await c.get("/ping")).status_code
+                     for _ in range(limits.FLOOD_REQUESTS_PER_MINUTE)]
+            assert set(codes) == {200}
+            response = await c.get("/ping")
+        assert response.status_code == 429
+
+    await in_one_window(async_engine, burst)
     assert response.json()["code"] == "flood"
     assert 1 <= int(response.headers["retry-after"]) <= 60
     assert response.headers["access-control-allow-origin"] == APP
@@ -749,16 +797,23 @@ async def login(c, password=PASSWORD, email="ved@example.com"):
     return await c.post("/auth/login", json={"email": email, "password": password})
 
 
-async def test_the_11th_login_attempt_from_one_ip_key_is_429_without_bcrypt(login_world):
+async def test_the_11th_login_attempt_from_one_ip_key_is_429_without_bcrypt(login_world,
+                                                                          async_engine):
     client, checks = login_world
-    await not_near_window_end(900)
-    async with client() as c:
-        for n in range(limits.LOGIN_ATTEMPTS_PER_IP):
-            email = f"nobody{n}@example.com"  # unknown accounts: only the IP limit applies
-            assert (await login(c, "wrong-password", email)).status_code == 401
-        assert len(checks) == limits.LOGIN_ATTEMPTS_PER_IP
-        response = await login(c)  # even the right password
-    assert response.status_code == 429
+    response = None
+
+    async def burst():
+        nonlocal response
+        checks.clear()
+        async with client() as c:
+            for n in range(limits.LOGIN_ATTEMPTS_PER_IP):
+                email = f"nobody{n}@example.com"  # unknown accounts: only the IP limit applies
+                assert (await login(c, "wrong-password", email)).status_code == 401
+            assert len(checks) == limits.LOGIN_ATTEMPTS_PER_IP
+            response = await login(c)  # even the right password
+        assert response.status_code == 429
+
+    await in_one_window(async_engine, burst)
     body = response.json()
     assert body["code"] == "too_many_logins"
     assert "try again in" in body["message"]
@@ -766,45 +821,57 @@ async def test_the_11th_login_attempt_from_one_ip_key_is_429_without_bcrypt(logi
     assert len(checks) == limits.LOGIN_ATTEMPTS_PER_IP  # no bcrypt for the refused attempt
 
 
-async def test_five_failures_lock_the_account_from_every_ip(login_world):
+async def test_five_failures_lock_the_account_from_every_ip(login_world, async_engine):
     client, checks = login_world
-    await not_near_window_end(900)
-    for n in range(limits.LOGIN_FAILURES_PER_ACCOUNT):
-        async with client(f"198.51.100.{n + 1}") as c:
-            assert (await login(c, "wrong-password")).status_code == 401
-    async with client("192.0.2.200") as c:
-        response = await login(c)  # right password, fresh IP
-        # Case and spaces don't make it another account
-        shouted = await login(c, email="  VED@Example.com")
-    assert response.status_code == 429
-    assert response.json()["code"] == "too_many_logins"
-    assert shouted.status_code == 429
-    assert len(checks) == limits.LOGIN_FAILURES_PER_ACCOUNT
+
+    async def burst():
+        checks.clear()
+        for n in range(limits.LOGIN_FAILURES_PER_ACCOUNT):
+            async with client(f"198.51.100.{n + 1}") as c:
+                assert (await login(c, "wrong-password")).status_code == 401
+        async with client("192.0.2.200") as c:
+            response = await login(c)  # right password, fresh IP
+            # Case and spaces don't make it another account
+            shouted = await login(c, email="  VED@Example.com")
+        assert response.status_code == 429
+        assert response.json()["code"] == "too_many_logins"
+        assert shouted.status_code == 429
+        assert len(checks) == limits.LOGIN_FAILURES_PER_ACCOUNT
+
+    await in_one_window(async_engine, burst)
 
 
-async def test_a_successful_login_does_not_count_as_a_failure(login_world):
+async def test_a_successful_login_does_not_count_as_a_failure(login_world, async_engine):
     client, _ = login_world
-    await not_near_window_end(900)
-    async with client() as c:
-        for _ in range(limits.LOGIN_FAILURES_PER_ACCOUNT - 1):
-            assert (await login(c, "wrong-password")).status_code == 401
-        assert (await login(c)).status_code == 200
-    async with client("198.51.100.1") as c:
-        assert (await login(c, "wrong-password")).status_code == 401  # 5th failure
-        assert (await login(c)).status_code == 429
+
+    async def burst():
+        async with client() as c:
+            for _ in range(limits.LOGIN_FAILURES_PER_ACCOUNT - 1):
+                assert (await login(c, "wrong-password")).status_code == 401
+            assert (await login(c)).status_code == 200
+        async with client("198.51.100.1") as c:
+            assert (await login(c, "wrong-password")).status_code == 401  # 5th failure
+            assert (await login(c)).status_code == 429
+
+    await in_one_window(async_engine, burst)
 
 
-async def test_failures_at_the_same_moment_cannot_pass_the_account_limit(login_world):
+async def test_failures_at_the_same_moment_cannot_pass_the_account_limit(login_world,
+                                                                         async_engine):
     client, checks = login_world
-    await not_near_window_end(900, margin=20)
-    clients = [client(f"198.51.100.{n + 1}") for n in range(12)]
-    results = await asyncio.gather(*(login(c, "wrong-password") for c in clients))
-    for c in clients:
-        await c.aclose()
-    statuses = sorted(r.status_code for r in results)
-    assert statuses.count(401) == limits.LOGIN_FAILURES_PER_ACCOUNT
-    assert statuses.count(429) == 12 - limits.LOGIN_FAILURES_PER_ACCOUNT
-    assert len(checks) == limits.LOGIN_FAILURES_PER_ACCOUNT
+
+    async def burst():
+        checks.clear()
+        clients = [client(f"198.51.100.{n + 1}") for n in range(12)]
+        results = await asyncio.gather(*(login(c, "wrong-password") for c in clients))
+        for c in clients:
+            await c.aclose()
+        statuses = sorted(r.status_code for r in results)
+        assert statuses.count(401) == limits.LOGIN_FAILURES_PER_ACCOUNT
+        assert statuses.count(429) == 12 - limits.LOGIN_FAILURES_PER_ACCOUNT
+        assert len(checks) == limits.LOGIN_FAILURES_PER_ACCOUNT
+
+    await in_one_window(async_engine, burst)
 
 
 async def test_login_counters_never_store_the_email(login_world, async_engine):
@@ -1182,19 +1249,23 @@ async def test_lifespan_and_other_scopes_pass_through(store):
     assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
 
 
-async def test_concurrent_requests_from_one_ip_get_exactly_100(store, monkeypatch, caplog):
+async def test_concurrent_requests_from_one_ip_get_exactly_100(store, async_engine,
+                                                                monkeypatch, caplog):
     # This checks the count, not the counter's speed: 150 checks at once queue on one row,
     # and on a slow CI runner one passed the 0.5 s timeout, so the limit opened (its own
     # test: a_database_outage) and all 150 got 200. Locally the slowest takes ~75 ms.
     monkeypatch.setattr(flood, "CHECK_TIMEOUT_S", 30)
     app = flood_app(store, settings())
-    await not_near_window_end(60, margin=10)
-    async with client_for(app) as c:
-        responses = await asyncio.gather(*(c.get("/ping") for _ in range(150)))
-    assert "flood counter unavailable" not in caplog.text
-    codes = sorted(r.status_code for r in responses)
-    assert codes.count(200) == limits.FLOOD_REQUESTS_PER_MINUTE
-    assert codes.count(429) == 50
+
+    async def burst():
+        async with client_for(app) as c:
+            responses = await asyncio.gather(*(c.get("/ping") for _ in range(150)))
+        assert "flood counter unavailable" not in caplog.text
+        codes = sorted(r.status_code for r in responses)
+        assert codes.count(200) == limits.FLOOD_REQUESTS_PER_MINUTE
+        assert codes.count(429) == 50
+
+    await in_one_window(async_engine, burst)
 
 
 # --- Login edge cases ---

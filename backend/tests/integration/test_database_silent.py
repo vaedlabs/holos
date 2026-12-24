@@ -16,10 +16,11 @@ from sqlalchemy.exc import OperationalError
 
 from app.config.limits import PHOTO_HELD
 from app.data import engine as engines
-from app.data import liveness, watch
+from app.data import watch
 from app.data.engine import INTERACTIVE, LONG, Work, make_async_engine, make_sync_engine
 from app.data.state_store import StateStore
 from app.data.stream_store import StreamStore
+from app.jobs import scheduler
 from app.jobs.scheduler import Jobs
 from app.observability import background
 from app.observability.background import Outcome
@@ -430,12 +431,11 @@ async def test_a_job_run_ends_at_the_first_silent_task(proxy, through, async_eng
     proxy.frozen = False
     monkeypatch.undo()
     # The lock goes with the dropped connection's transaction, when the server notices it
-    # gone (its own time, not at once: D095); a run before then skips, as it should
-    # (a process's own worker lock, in its namespace, is not the job's)
-    while await sql(async_engine, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
-                    "AND classid <> :ns AND database = (SELECT oid FROM pg_database "
-                    "WHERE datname = current_database())", ns=liveness.NS) != [(0,)]:
-        await asyncio.sleep(0.01)  # clock: test_poll
+    # gone (its own time, not at once: D095); a run before then skips, as it should. Asking
+    # for the same lock waits for that moment: Postgres grants it as the dead one's goes
+    async with async_engine.connect() as conn:
+        await conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": scheduler.LOCK_KEY})
+        await conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": scheduler.LOCK_KEY})
     assert await Jobs(through, Images()).run_once() is not None  # the lock was let go
 
 
@@ -506,10 +506,10 @@ def _freeze_at_commit(engine, proxy, statement: str) -> None:
             proxy.frozen = True
 
 
-async def _applied(async_engine, count: str, expected: int) -> None:
-    """The held COMMIT arrives on the proxy's own thread."""
-    while await sql(async_engine, count) != [(expected,)]:
-        await asyncio.sleep(0.01)  # clock: test_poll
+async def _applied(proxy, async_engine, count: str, expected: int) -> None:
+    """The held COMMIT goes on when the proxy thaws; Postgres's answer to it says applied."""
+    await asyncio.to_thread(proxy.committed.acquire)
+    assert await sql(async_engine, count) == [(expected,)]
 
 
 @pytest.mark.parametrize("path, statement", [
@@ -525,7 +525,7 @@ async def test_a_lost_commit_of_a_deletion_leaves_no_photo(proxy, through, async
         await call(account_app(StateStore(through), through, images), me, "DELETE", path)
     assert _silent(raised.value)
     proxy.frozen = False
-    await _applied(async_engine, "SELECT count(*) FROM conversation_messages", 0)
+    await _applied(proxy, async_engine, "SELECT count(*) FROM conversation_messages", 0)
     assert await images.get(key) == b"jpg"
     assert await retry_deletions(async_engine, images) == 1
     assert await images.get(key) is None
@@ -546,9 +546,11 @@ async def test_a_database_lost_after_a_deletion_commits_is_the_jobs_to_finish(
     response = await call(account_app(StateStore(through), through, images), me, "DELETE", path)
     assert response.status_code == 204
     proxy.frozen = False
-    while await sql(async_engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = "
-                    "current_database() AND state = 'idle in transaction'") != [(0,)]:
-        await asyncio.sleep(0.01)  # clock: test_poll
+    # The photo's delete was cut off mid-transaction, which keeps its queue row locked
+    # until Postgres notices the connection gone; the job skips locked rows, so wait for
+    # the lock itself: Postgres grants it as that transaction ends
+    async with async_engine.begin() as conn:
+        await conn.execute(text("SELECT id FROM deletion_queue FOR UPDATE"))
     await retry_deletions(async_engine, LocalImageStore(tmp_path))
     assert await images.get(key) is None
     assert await sql(async_engine, "SELECT count(*) FROM deletion_queue") == [(0,)]
@@ -563,7 +565,7 @@ async def test_a_lost_commit_of_a_turn_keeps_its_photo(proxy, through, async_eng
                                  _payload("is this ok?"), image=photo))
     assert events[-1][0] == "error"
     proxy.frozen = False
-    await _applied(async_engine, "SELECT count(*) FROM conversation_messages", 2)
+    await _applied(proxy, async_engine, "SELECT count(*) FROM conversation_messages", 2)
     await worker.settle()
     [(key,)] = await sql(async_engine, "SELECT image_path FROM conversation_messages "
                          "WHERE role = 'user'")
@@ -594,7 +596,7 @@ async def test_retry_after_a_lost_commit_shows_the_saved_turn(proxy, through, as
     first = uuid.uuid4()
     await _lost_turn(proxy, through, async_engine, me, tmp_path, first)
     proxy.frozen = False
-    await _applied(async_engine, COUNT_TURNS, 2)
+    await _applied(proxy, async_engine, COUNT_TURNS, 2)
     models, photo = _photo_turn()
     retried = await _post(_app(StateStore(async_engine), async_engine, models,
                                LocalImageStore(tmp_path)), me,
