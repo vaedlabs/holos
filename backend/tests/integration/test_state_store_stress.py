@@ -81,8 +81,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
                 credited[k.key] += used
 
     watcher = asyncio.create_task(monitor())
-    # clock: test_hang_guard
-    await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
+    await asyncio.gather(*(worker(n) for n in range(WORKERS)))
     running = False
     await watcher
 
@@ -129,8 +128,7 @@ async def test_leases_never_double_held(store, async_engine, seed, other):
             ip_holders.discard(trace)
             await store.release_lease(principal, trace, ip_key="ipk")
 
-    # clock: test_hang_guard
-    await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
+    await asyncio.gather(*(worker(n) for n in range(WORKERS)))
     assert problems == [], f"seed {seed}: {problems[:3]}"
     assert acquired > 20  # the run really exercised the leases
     assert await _rows(async_engine, "SELECT * FROM inflight_leases") == []
@@ -158,9 +156,8 @@ async def test_each_write_commits_once_under_racing_confirms(store, async_engine
         await session.flush()
         return {"logged": payload["n"]}
 
-    results = await asyncio.wait_for(asyncio.gather(*(  # clock: test_hang_guard
-        store.confirm_write(w, user_id, allow, commit) for w in writes for _ in range(3)
-    )), timeout=60)
+    results = await asyncio.gather(*(
+        store.confirm_write(w, user_id, allow, commit) for w in writes for _ in range(3)))
     assert all(r.status_code == 200 for r in results)
     assert commits == Counter(range(10)), "each write committed exactly once"
     logs = await _rows(async_engine, "SELECT notes FROM workout_logs")

@@ -16,9 +16,11 @@ class FakeSearchClient:
             {"title": "Not a link", "url": "ftp://example.org/x", "content": "dropped"},
         ]
         self.delay, self.error, self.calls = delay, error, []
+        self.started = asyncio.Event()  # a search began: tests wait for this, not a while
 
     async def search(self, query, **kwargs):
         self.calls.append((query, kwargs))
+        self.started.set()
         if self.delay:
             await asyncio.sleep(self.delay)  # clock: test_slow_peer
         if self.error:

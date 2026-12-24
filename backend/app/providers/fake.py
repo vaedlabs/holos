@@ -40,9 +40,21 @@ class Stream:
     output: bool = True
 
 
-# A script step: a result, an exception to raise, a function of the call, a slow step
-# or a streamed one
-Step = LLMResult | Exception | Callable[["FakeCall"], LLMResult] | Slow | Stream
+@dataclass(frozen=True)
+class Held:
+    """A step that waits until the test sets `go` (a call that hangs until let go). It
+    sets `started` as it begins and `ended` as its wait ends, let go or cancelled, so a
+    test waits for those and not for a while."""
+
+    step: "Step"
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    go: asyncio.Event = field(default_factory=asyncio.Event)
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+# A script step: a result, an exception to raise, a function of the call, a slow, streamed
+# or held step
+Step = LLMResult | Exception | Callable[["FakeCall"], LLMResult] | Slow | Stream | Held
 
 
 @dataclass(frozen=True)
@@ -95,8 +107,15 @@ class FakeProvider:
             headers()
         if self.delay_s:
             await asyncio.sleep(self.delay_s)  # clock: fake_delays
-        while isinstance(step, Slow | Stream):  # ends: a count: the steps nest a finite depth
-            if isinstance(step, Slow):
+        # ends: a count: the steps nest a finite depth
+        while isinstance(step, Slow | Stream | Held):
+            if isinstance(step, Held):
+                step.started.set()
+                try:
+                    await step.go.wait()
+                finally:
+                    step.ended.set()
+            elif isinstance(step, Slow):
                 await asyncio.sleep(step.seconds)  # clock: fake_delays
             else:
                 await asyncio.sleep(step.silent)  # clock: fake_delays

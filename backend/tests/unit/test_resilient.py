@@ -31,7 +31,7 @@ from app.providers import (
     Turn,
 )
 from app.providers import resilient as rs
-from app.providers.fake import Slow, Stream, reply
+from app.providers.fake import Held, Slow, Stream, reply
 
 pytestmark = pytest.mark.unit
 
@@ -237,9 +237,16 @@ async def test_a_slow_call_gets_a_backup_and_the_first_reply_wins():
 class SlowMeter(Meter):
     """A database that takes a while to keep a hold."""
 
+    def __init__(self):
+        super().__init__()
+        self.kept = asyncio.Event()
+
     async def keep(self, hold):
-        await asyncio.sleep(0.2)  # clock: test_slow_peer
-        await super().keep(hold)
+        try:
+            await asyncio.sleep(0.2)  # clock: test_slow_peer
+            await super().keep(hold)
+        finally:  # a cancelled write ends the wait too, and the test fails on what it kept
+            self.kept.set()
 
 
 async def test_a_call_still_keeping_its_hold_when_the_race_ends_keeps_it():
@@ -251,7 +258,7 @@ async def test_a_call_still_keeping_its_hold_when_the_race_ends_keeps_it():
                                 Slow(0.1, BACKUP_OK)], real_time=True)
     result = await rp.generate(MSG, plan=_plan(clock, left=3, speed=FAST, meter=meter))
     assert result.parsed == BACKUP_OK.parsed
-    await asyncio.sleep(0.3)  # the kept hold lands after the reply; clock: test_timing
+    await meter.kept.wait()  # the kept hold lands after the reply
     assert meter.ends() == ["keep", "settle"]
 
 
@@ -309,10 +316,11 @@ async def test_when_both_fail_the_first_calls_error_is_raised():
 
 async def test_cancelling_the_request_cancels_both_calls_and_frees_their_slots():
     meter = Meter()
-    rp, primary, _, _, clock = _make([Slow(5, OK), Slow(5, OK)], real_time=True)
+    first, backup = Held(OK), Held(OK)
+    rp, primary, _, _, clock = _make([first, backup], real_time=True)
     task = asyncio.create_task(rp.generate(MSG, plan=_plan(clock, left=10, speed=FAST,
                                                            meter=meter)))
-    await asyncio.sleep(FAST.p90 + 0.05)  # clock: test_timing
+    await backup.started.wait()
     assert len(primary.calls) == 2
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

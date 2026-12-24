@@ -230,7 +230,17 @@ async def test_an_error_names_its_request_id_without_headers():
 async def test_time_waiting_for_a_slot_is_recorded():
     one = FairScheduler({"openai": 1, "second": 1, "tavily": 1}, global_slots=1)
     one._take("openai", "someone")
-    # clock: test_timing
-    asyncio.get_running_loop().call_later(0.1, one.release, "openai", "someone")
-    trace = await _run([OK], scheduler=one, left=60.0)  # room for the predicted wait
-    assert trace.attempts[0].outcome == "ok" and 80 <= trace.attempts[0].queued_ms < 300
+    now = [0.0]
+    trace = Trace("t-1", clock=lambda: now[0])
+
+    def free_after_a_while():  # runs once the call waits in the queue
+        assert one._waiting
+        now[0] += 0.1  # clock: test_fake_clock
+        one.release("openai", "someone")
+
+    asyncio.get_running_loop().call_soon(free_after_a_while)
+    rp, _ = _rp([OK], scheduler=one)
+    plan = CallPlan(deadline=time.monotonic() + 60, speed=SPEED, principal="p",
+                    kind="mental", trace=trace)  # room for the predicted wait
+    await rp.generate(MSG, plan=plan)
+    assert trace.attempts[0].outcome == "ok" and trace.attempts[0].queued_ms == 100

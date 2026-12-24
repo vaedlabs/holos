@@ -239,6 +239,17 @@ class Route:
 
 # Errors after which the call wasn't billed; any other end keeps the full reservation
 _NOT_BILLED = (RateLimited, Unavailable, BadRequest)
+# Holds still settling after their call was cancelled: the shield keeps them running, and
+# settled() lets a planned restart (worker.drain) and the tests wait for their end
+_settling: set[asyncio.Task[None]] = set()
+
+
+async def settled() -> None:
+    """Every hold a cancelled call was settling has been written (each ends by its own end,
+    the database's limits ending a stuck one)."""
+    loop = asyncio.get_running_loop()
+    if mine := {t for t in _settling if t.get_loop() is loop}:  # another loop's can't be awaited
+        await asyncio.wait(mine)
 
 
 class ResilientProvider:
@@ -488,7 +499,10 @@ class ResilientProvider:
             # Shielded: a call cancelled while it settles (the race ends while a
             # timed-out call is keeping its hold) would leave the hold reserved for the
             # rest of the period (break suite, Part E #59)
-            await asyncio.shield(self._account(plan, hold, options, outcome, usage))
+            account = asyncio.ensure_future(self._account(plan, hold, options, outcome, usage))
+            _settling.add(account)
+            account.add_done_callback(_settling.discard)
+            await asyncio.shield(account)
 
     def _progress(self, watch: _Watch, record: Attempt,
                   trace: Trace) -> Callable[[bool], None]:

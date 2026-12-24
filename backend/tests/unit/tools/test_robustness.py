@@ -24,10 +24,11 @@ SEARCH = TOOLS["web_search"]
 
 async def test_cancelled_search_settles_its_credit():
     store = FakeStore()
+    client = FakeSearchClient(delay=5)
     ctx = ToolContext(mode="guest", trace_id="t", search_keys=["k"],
-                      search=WebSearch(FakeSearchClient(delay=5), store))
+                      search=WebSearch(client, store))
     task = asyncio.create_task(SEARCH.run({"query": "q"}, ctx))
-    await asyncio.sleep(0.05)  # clock: test_timing
+    await client.started.wait()
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task

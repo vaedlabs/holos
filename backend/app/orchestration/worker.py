@@ -30,6 +30,7 @@ from app.observability.request_id import TRACE_ID
 from app.orchestration.coordinator import ChatJob, run_chat
 from app.orchestration.services import Services
 from app.orchestration.stream import LiveSink
+from app.providers import resilient
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ async def settle() -> list[str]:
     read them)."""
     while pending := set(_running):  # ends: every spawned task's end
         await asyncio.wait(pending)
+    await resilient.settled()  # holds a cancelled call was still settling
     problems = list(_ended_badly)
     _ended_badly.clear()
     return problems

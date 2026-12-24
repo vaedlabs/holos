@@ -4,6 +4,7 @@ guard names it."""
 
 import asyncio
 import contextlib
+import threading
 import time
 import uuid
 
@@ -31,7 +32,7 @@ from app.storage.deletion import retry_deletions
 from app.storage.images import LocalImageStore
 
 from .accounts import account_app, call
-from .silent import SilentProxy
+from .silent import COUNTED, SilentProxy
 from .test_admission import account, guest, sql
 from .test_chat import Models, _app, _events, _names, _payload, _photo_turn, _post
 from .test_crisis_history import CRISIS
@@ -92,7 +93,22 @@ def through_sync(proxy, clean):
 
 
 def _sleep(seconds: float):  # clock: test_slow_peer
-    return text(f"SELECT pg_sleep({seconds})")  # clock: test_slow_peer
+    return text(f"SELECT pg_sleep({seconds}) {COUNTED.decode()}")  # clock: test_slow_peer
+
+
+def _looked(watcher, monkeypatch, n: int, *, asked: bool = False) -> threading.Event:
+    """Set once the watcher has looked (or asked Postgres) `n` more times: the test waits
+    for its verdicts, not for a while of its own."""
+    done, looks, start, look = threading.Event(), [0], watcher.asks, watcher._look
+
+    def counted():
+        look()
+        looks[0] += 1
+        if (watcher.asks - start if asked else looks[0]) >= n:
+            done.set()
+
+    monkeypatch.setattr(watcher, "_look", counted)
+    return done
 
 
 def _silent(error: BaseException) -> bool:
@@ -165,20 +181,22 @@ async def test_one_connections_lost_traffic_ends_that_one_only(proxy, through):
 
 
 async def test_cancelled_while_the_database_is_silent(proxy, through):
-    with pytest.raises(TimeoutError):
-        async with through.connect() as conn:
-            await conn.execute(_sleep(0))
-            proxy.frozen = True
-            async with asyncio.timeout(0.1):  # clock: test_timing (the cancel it tests)
-                await conn.execute(_sleep(0))
+    async with through.connect() as conn:
+        await conn.execute(_sleep(0))
+        proxy.frozen = True
+        statement = asyncio.create_task(conn.execute(_sleep(0)))
+        await asyncio.to_thread(proxy.held.wait)  # it waits at the frozen proxy
+        statement.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await statement
 
 
-async def test_a_killed_backend_is_an_error_at_once(through, async_engine):
+async def test_a_killed_backend_is_an_error_at_once(proxy, through, async_engine):
     async with through.connect() as conn:
         pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
 
         async def kill():
-            await asyncio.sleep(0.2)  # clock: test_timing
+            await asyncio.to_thread(proxy.queries.acquire)  # the statement reached Postgres
             async with async_engine.connect() as other:
                 await other.execute(text("SELECT pg_terminate_backend(:p)"), {"p": pid})
 
@@ -218,27 +236,29 @@ async def test_a_long_statement_passes_the_statement_limit_an_interactive_one_is
         await short.dispose()
 
 
-async def test_a_lock_wait_is_alive(alive, through, async_engine):
+async def test_a_lock_wait_is_alive(alive, through, async_engine, monkeypatch):
     async with async_engine.connect() as holder, through.connect() as waiter:
         await holder.execute(text("SELECT pg_advisory_xact_lock(22)"))
+        watcher = (await waiter.get_raw_connection()).driver_connection.watcher
+        asked = _looked(watcher, monkeypatch, watch.MISSES + 1, asked=True)
 
         async def wait():
             await waiter.execute(text("SELECT pg_advisory_xact_lock(22)"))
 
         waiting = asyncio.create_task(wait())
-        await asyncio.sleep(ALIVE * 6)  # clock: test_timing
+        await asyncio.to_thread(asked.wait)  # asked about it more times than ends one
         assert not waiting.done()
         await holder.rollback()
         await waiting
 
 
-async def test_a_reply_a_busy_loop_hasnt_read_is_not_a_lost_one(alive, through):
+async def test_a_reply_a_busy_loop_hasnt_read_is_not_a_lost_one(alive, proxy, through):
     async with through.connect() as conn:
         async def query():
             await conn.execute(_sleep(0.1))  # clock: test_slow_peer
 
         task = asyncio.create_task(query())
-        await asyncio.sleep(0.05)  # clock: test_timing
+        await asyncio.to_thread(proxy.queries.acquire)  # sent; its reply comes while blocked
         time.sleep(ALIVE * 6)  # the loop can't read the reply that is there; clock: test_slow_peer
         await task
 
@@ -250,9 +270,11 @@ async def test_a_full_pool_of_slow_statements_goes_on_and_all_end_when_frozen(
             await conn.execute(_sleep(seconds))  # clock: test_slow_peer
 
     await asyncio.gather(*(query(ALIVE * 6) for _ in range(15)))
+    proxy.queries = threading.Semaphore(0)  # counts the next 15 only
 
     async def freeze():
-        await asyncio.sleep(0.5)  # clock: test_timing
+        for _ in range(15):  # every one is running in Postgres
+            await asyncio.to_thread(proxy.queries.acquire)
         proxy.frozen = True
 
     frozen = asyncio.create_task(freeze())
@@ -266,11 +288,12 @@ async def test_the_watchers_own_lost_connection_is_not_a_silent_database(alive, 
         async def query():
             await conn.execute(_sleep(ALIVE * 8))  # clock: test_slow_peer
 
-        task = asyncio.create_task(query())
         before = proxy.opened
-        while proxy.opened == before:
-            await asyncio.sleep(0.01)  # clock: test_poll
-        proxy.dropped.add(proxy.opened)
+        task = asyncio.create_task(query())
+        # ends: the watcher's connection, the next to open; each get waits for an opening
+        while (opened := await asyncio.to_thread(proxy.opens.get)) <= before:
+            pass
+        proxy.dropped.add(opened)
         await task
 
 
@@ -302,11 +325,11 @@ async def test_a_statement_past_the_limit_of_work_a_person_waits_for(proxy, monk
         await engine.dispose()
 
 
-async def test_nothing_is_asked_while_nothing_waits(through):
+async def test_nothing_is_asked_while_nothing_waits(through, monkeypatch):
     async with through.connect() as conn:
         watcher = (await conn.get_raw_connection()).driver_connection.watcher
     asks = watcher.asks
-    await asyncio.sleep(ASK * 5)  # clock: test_timing
+    await asyncio.to_thread(_looked(watcher, monkeypatch, 5).wait)
     assert watcher.asks == asks and watcher._conn is None
 
 
@@ -451,7 +474,7 @@ async def test_what_was_being_saved_when_the_job_broke_goes_out_and_is_saved_the
     proxy.frozen = True
     being_saved = (1, "done" if final else "step", {"seq": 1})
     saving = asyncio.create_task(sink.emit([being_saved], final))
-    await asyncio.sleep(0.05)  # clock: test_timing
+    await asyncio.to_thread(proxy.held.wait)  # the save waits at the frozen proxy
     tail = live.end("tr_seq")
     sent = [e async for e in live.events()]
     await saving  # ends by the watcher, and adds nothing after the end

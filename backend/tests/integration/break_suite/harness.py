@@ -19,6 +19,7 @@ from app.agents.mental import MentalAgent
 from app.agents.nutrition import NutritionAgent
 from app.agents.physical import PhysicalAgent
 from app.config.speeds import Speed
+from app.observability import background
 from app.orchestration import coordinator, router, stream, worker
 from app.orchestration.principal import csrf_token
 from app.orchestration.router import Router
@@ -137,9 +138,8 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
     if drop_after is None:
         headers = {"content-type": "multipart/form-data; boundary=holosboundary",
                    "origin": APP, "x-csrf-token": csrf_token(principal.raw_session_id, cfg)}
-        # clock: test_hang_guard
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://testserver", timeout=30,
+                                     base_url="http://testserver", timeout=None,
                                      cookies={cfg.session_cookie: principal.raw_session_id}
                                      ) as client:
             r = await client.post("/agents/chat/stream", content=form(payload),
@@ -175,7 +175,7 @@ async def send(app, principal, payload, drop_after: int | None = None) -> Run:
              "raw_path": b"/agents/chat/stream", "query_string": b"", "root_path": "",
              "headers": headers, "client": ("203.0.113.7", 5000),
              "server": ("testserver", 80)}
-    await asyncio.wait_for(app(scope, receive, send_), 30)  # clock: test_hang_guard
+    await app(scope, receive, send_)
     return Run(status, _parse(b"".join(received).decode()), time.monotonic() - started,
                dropped=disconnect.is_set())
 
@@ -223,14 +223,9 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
     limit = coordinator.REQUEST_DEADLINE_S + DEADLINE_GAP_S
     if run.elapsed > limit and not run.dropped:
         problems.append(f"took {run.elapsed:.2f} s, the deadline and its gap {limit:.2f} s")
-    # The trace, written after the end
-    trace = None
-    for _ in range(100):
-        trace = await sql(engine, "SELECT success FROM traces WHERE trace_id = :t",
-                          t=trace_id)
-        if trace:
-            break
-        await asyncio.sleep(0.02)  # clock: test_poll
+    # The trace, written after the end in a task of its own
+    await background.settled()
+    trace = await sql(engine, "SELECT success FROM traces WHERE trace_id = :t", t=trace_id)
     if not trace:
         problems.append("no trace stored")
     elif full and full[-1] in TERMINAL:
@@ -243,12 +238,9 @@ async def broken(engine, models: Models, run: Run, *, user_id: int | None,
     # Nothing left held
     if (await sql(engine, "SELECT count(*) FROM inflight_leases"))[0][0]:
         problems.append("a lease was not released")
-    for _ in range(50):  # a hold settled from a cancelled call may land just after
-        held = (await sql(engine, "SELECT coalesce(sum(reserved_usd), 0), "
-                          "coalesce(sum(reserved_credits), 0) FROM spend"))[0]
-        if not (held[0] or held[1]):
-            break
-        await asyncio.sleep(0.02)  # clock: test_poll
+    # settled() above waited for the holds a cancelled call was still settling
+    held = (await sql(engine, "SELECT coalesce(sum(reserved_usd), 0), "
+                      "coalesce(sum(reserved_credits), 0) FROM spend"))[0]
     if held[0] or held[1]:
         steps = await sql(engine, "SELECT steps FROM traces WHERE trace_id = :t", t=trace_id)
         calls = [(a["call"], a["role"], a["outcome"]) for a in steps[0][0]["attempts"]

@@ -41,7 +41,7 @@ LOG_ENTRIES = {"entries": [{"date": "2026-10-24", "meal_type": "lunch",
 
 
 def make_provider(name: str, api_key: str, transport: httpx.AsyncBaseTransport):
-    client = httpx.AsyncClient(transport=transport, timeout=30)  # clock: test_hang_guard
+    client = httpx.AsyncClient(transport=transport, timeout=None)
     return CLASSES[name](api_key, http_client=client)
 
 

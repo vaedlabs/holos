@@ -274,8 +274,8 @@ async def test_stop_ends_a_run_in_progress(async_engine, monkeypatch):
 
     monkeypatch.setattr(Jobs, "_terms", hangs)
     task = scheduler.start(Jobs(async_engine, Images()))
-    await asyncio.wait_for(started.wait(), 5)  # clock: test_hang_guard
-    await asyncio.wait_for(scheduler.stop(task), 5)  # clock: test_hang_guard
+    await started.wait()
+    await scheduler.stop(task)
     assert task.cancelled()
     monkeypatch.undo()
     assert await Jobs(async_engine, Images()).run_once() is not None  # its lock is gone

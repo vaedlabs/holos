@@ -898,7 +898,7 @@ async def test_admit_waits_for_a_locked_counter_and_then_goes_on(store, async_en
         await asyncio.sleep(0.3)  # clock: test_timing
         assert not task.done()  # waiting on the row, not refused
         await holder.rollback()
-    held = await asyncio.wait_for(task, 5)  # clock: test_hang_guard
+    held = await task
     assert (await counts(async_engine))[ip_requests_key("ipk-a")] == 2
     await held.release()
 
@@ -927,8 +927,6 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
     admitted_by: dict[str, int] = {}
     violations: list[str] = []
     peak = {"net": 0, "global": 0}
-    stop = asyncio.Event()
-
     def check() -> None:
         nets: dict[str, int] = {}
         for p in people:
@@ -941,14 +939,13 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
         peak["net"] = max([peak["net"], *nets.values()])
         peak["global"] = max(peak["global"], sum(active.values()))
 
-    async def monitor() -> None:
-        while not stop.is_set():
-            rows = await sql(async_engine, "SELECT count(*) FILTER (WHERE principal_key "
-                             "LIKE 'global:%'), count(*) FILTER (WHERE principal_key LIKE "
-                             "'ip:net0:%') FROM inflight_leases")
-            if rows[0][0] > cap or rows[0][1] > 3:
-                violations.append(f"db rows {rows[0]}")
-            await asyncio.sleep(0.005)  # clock: test_poll
+    async def check_rows() -> None:
+        """The lease rows, read as each admission lands: the moments they can grow."""
+        rows = await sql(async_engine, "SELECT count(*) FILTER (WHERE principal_key "
+                         "LIKE 'global:%'), count(*) FILTER (WHERE principal_key LIKE "
+                         "'ip:net0:%') FROM inflight_leases")
+        if rows[0][0] > cap or rows[0][1] > 3:
+            violations.append(f"db rows {rows[0]}")
 
     async def person(p: Principal) -> None:
         for _ in range(8):
@@ -963,6 +960,7 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
             active[p.principal_key] = 1
             admitted_by[p.principal_key] = admitted_by.get(p.principal_key, 0) + 1
             check()
+            await check_rows()
             await asyncio.sleep(0.02 + rng.random() * 0.05)  # clock: test_slow_peer
             active[p.principal_key] = 0
             await held.release()
@@ -977,6 +975,7 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
             active[p.principal_key] = 1
             admitted_by[p.principal_key] = admitted_by.get(p.principal_key, 0) + 1
             check()
+            await check_rows()
         with pytest.raises(ApiError) as refused:
             await admit(net0[3], uuid.uuid4(), store)
         assert refused.value.code == "network_busy"
@@ -984,11 +983,8 @@ async def test_admission_invariants_under_random_load(store, async_engine, monke
             active[p.principal_key] = 0
             await held.release()
 
-    watcher = asyncio.create_task(monitor())
     await fill_a_network()
     await asyncio.gather(*(person(p) for p in people))
-    stop.set()
-    await watcher
     assert violations == []
     assert sum(admitted_by.values()) > 20  # the load really ran
     assert peak["net"] == 3  # a network was really full at some moment (fill_a_network)
@@ -1152,18 +1148,18 @@ async def test_a_stream_passes_through_the_middleware_chunk_by_chunk(store):
              "query_string": b"", "root_path": "", "headers": [(b"host", b"testserver")],
              "client": ("203.0.113.7", 5000), "server": ("testserver", 80)}
     task = asyncio.create_task(app(scope, receive, send))
-    start = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
+    start = await out.get()
     assert start["type"] == "http.response.start"
     names = [k for k, _ in start["headers"]]
     assert names.count(b"x-content-type-options") == 1  # the route's own, not twice
-    first = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
+    first = await out.get()
     assert first["body"] == b"event: accepted\n\n"  # sent while the stream is still open
     assert not task.done()
     sent_second.set()
-    second = await asyncio.wait_for(out.get(), 2)  # clock: test_hang_guard
+    second = await out.get()
     assert second["body"] == b"event: done\n\n"
     disconnect.set()
-    await asyncio.wait_for(task, 2)  # clock: test_hang_guard
+    await task
 
 
 async def test_lifespan_and_other_scopes_pass_through(store):

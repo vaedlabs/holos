@@ -253,9 +253,7 @@ async def test_mixed_key_order_does_not_deadlock(store):
     a = SpendKey("a", "day", DAY, cap_usd=Decimal("100"))
     b = SpendKey("b", "day", DAY, cap_usd=Decimal("100"))
     orders = [[a, b] if i % 2 else [b, a] for i in range(20)]
-    results = await asyncio.wait_for(  # clock: test_hang_guard
-        asyncio.gather(*(store.reserve(keys, usd=Decimal("1")) for keys in orders)), timeout=20
-    )
+    results = await asyncio.gather(*(store.reserve(keys, usd=Decimal("1")) for keys in orders))
     assert all(r is not None for r in results)
 
 
