@@ -31,6 +31,8 @@ from app.routers import auth, session
 from app.routers.crud import preferences
 from app.routers.errors import ApiError, api_error_handler
 
+from .locks import held_after
+
 PASS = "1x0000000000000000000000000000000AA"
 FAIL = "2x0000000000000000000000000000000AA"
 SPENT = "3x0000000000000000000000000000000AA"
@@ -733,21 +735,19 @@ async def test_an_old_mixed_case_account_blocks_the_same_email(world):
     assert len(await sql(world, "SELECT 1 FROM users")) == 1
 
 
-async def test_accept_waits_for_a_competing_acceptor_and_then_sees_the_invite_used(world):
-    """Deterministic version of the race: another acceptor holds the invite row (as
-    its transaction would), marks it used and commits. Without SELECT ... FOR UPDATE
-    the accept would read the invite as unused and create a second account."""
+async def test_accept_holds_the_invite_from_its_read_so_a_second_cannot_use_it(world):
+    """The race, without waiting on it: just after the accept reads the invite, another
+    connection asks for the row with NOWAIT and finds it held. Without SELECT ... FOR
+    UPDATE it gets the row: two accepts at once would both read the invite as unused and
+    make two accounts. A lock wait has no event, so the test asks (locks.py)."""
     token = await invite(world)
-    async with world.engine.connect() as rival:
-        tx = await rival.begin()
-        await rival.execute(text("SELECT id FROM invites FOR UPDATE"))
+    with held_after(world.engine, lambda sql, _: "FROM invites" in sql,
+                    "SELECT id FROM invites FOR UPDATE NOWAIT", {}) as answers:
         async with world.client() as client:
-            pending = asyncio.create_task(accept(client, token))
-            # clock: test_timing
-            await asyncio.sleep(1.0)  # the accept has hashed its password and now waits
-            assert not pending.done()
-            await rival.execute(text("UPDATE invites SET used_at = now()"))
-            await tx.commit()
-            response = await pending
-    assert response.status_code == 410
-    assert await sql(world, "SELECT 1 FROM users") == []
+            response = await accept(client, token)
+    assert answers == ["held"]  # asked at its next statement, before it marks the invite used
+    assert response.status_code == 200
+    async with world.client() as client:
+        again = await accept(client, token, email="second@example.com")
+    assert again.status_code == 410
+    assert len(await sql(world, "SELECT 1 FROM users")) == 1

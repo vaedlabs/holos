@@ -33,6 +33,7 @@ from app.storage.deletion import retry_deletions
 from app.storage.images import LocalImageStore
 
 from .accounts import account_app, call
+from .locks import sent
 from .silent import COUNTED, SilentProxy
 from .test_admission import account, guest, sql
 from .test_chat import Models, _app, _events, _names, _payload, _photo_turn, _post
@@ -616,15 +617,15 @@ async def test_a_commit_that_lands_during_the_retry_keeps_one_turn(proxy, throug
     # Its lease can't be given back over the frozen link: it ends by itself (D093, accepted)
     await sql(async_engine, "DELETE FROM inflight_leases")
     models, photo = _photo_turn()
-    retry = asyncio.create_task(_post(_app(StateStore(async_engine), async_engine, models,
-                                           LocalImageStore(tmp_path)), me,
-                                      _payload("is this ok?", retry_of=str(first)),
-                                      image=photo))
-    while await sql(async_engine, "SELECT count(*) FROM pg_stat_activity WHERE datname = "
-                    "current_database() AND wait_event_type = 'Lock'") != [(1,)]:
-        assert not retry.done(), _events(retry.result())
-        # clock: test_timing
-        await asyncio.sleep(0.01)  # the retry's save waits on the held turn's key
+    # Once its save is sent, the retry is past its own check for a saved turn: waiting on the
+    # held turn's key or not, it meets that key, which is what this test is about
+    with sent(async_engine, lambda sql, _: "INSERT INTO conversation_messages" in sql) as saving:
+        retry = asyncio.create_task(_post(_app(StateStore(async_engine), async_engine, models,
+                                               LocalImageStore(tmp_path)), me,
+                                          _payload("is this ok?", retry_of=str(first)),
+                                          image=photo))
+        await saving.get()
+    assert not retry.done(), _events(retry.result())
     proxy.frozen = False
     events = _events(await retry)
     assert events[-1][0] == "error" and events[-1][1]["code"] == "saved"

@@ -45,6 +45,7 @@ from app.routers.errors import ApiError, api_error_handler
 from app.routers.intake import clean_image, read_chat_request
 
 from .conftest import TEST_URL
+from .locks import held_after
 
 APP = "http://localhost:3000"
 PASSWORD = "Correct-Horse-1"
@@ -953,20 +954,21 @@ async def test_a_slot_passed_over_keeps_no_lock(store, async_engine, other):
         await scanner.rollback()
 
 
-async def test_admit_waits_for_a_locked_counter_and_then_goes_on(store, async_engine):
-    """Two guests on one network share the IP counter row: the second waits, never fails."""
+async def test_admit_holds_the_shared_counter_row_until_it_ends(store, async_engine):
+    """Two guests on one network share the IP counter row: each holds it from its count to
+    its commit, so the second waits for the first (Postgres's own wait, no NOWAIT here) and
+    both are counted. Asked without waiting: a lock wait has no event (locks.py)."""
     me = await guest(store)
-    await seed_counter(async_engine, ip_requests_key("ipk-a"), limits.GUEST_IP_WINDOW, 1)
-    async with async_engine.connect() as holder:
-        await holder.begin()
-        await holder.execute(text("SELECT 1 FROM rate_counters WHERE key = :k FOR UPDATE"),
-                             {"k": ip_requests_key("ipk-a")})
-        task = asyncio.create_task(admit(me, uuid.uuid4(), store))
-        await asyncio.sleep(0.3)  # clock: test_timing
-        assert not task.done()  # waiting on the row, not refused
-        await holder.rollback()
-    held = await task
-    assert (await counts(async_engine))[ip_requests_key("ipk-a")] == 2
+    key = ip_requests_key("ipk-a")
+    await seed_counter(async_engine, key, limits.GUEST_IP_WINDOW, 1)
+    with held_after(async_engine,
+                    lambda sql, params: "INSERT INTO rate_counters" in sql
+                    and isinstance(params, dict) and params.get("key") == key,
+                    "SELECT 1 FROM rate_counters WHERE key = :k FOR UPDATE NOWAIT",
+                    {"k": key}) as answers:
+        held = await admit(me, uuid.uuid4(), store)
+    assert answers == ["held"]
+    assert (await counts(async_engine))[key] == 2
     await held.release()
 
 
