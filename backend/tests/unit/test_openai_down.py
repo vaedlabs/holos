@@ -25,6 +25,7 @@ from app.providers import (
     Turn,
 )
 from app.providers.openai import OpenAIProvider
+from app.providers.resilient import CHECK_TOKENS
 
 pytestmark = pytest.mark.unit
 
@@ -42,11 +43,17 @@ def _event(e: dict) -> bytes:
     return f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()
 
 
+# The account refused: a bad key, and no credit (OpenAI's own codes)
+REFUSALS = {"account": (b"401 Unauthorized", "invalid_api_key"),
+            "credit": (b"429 Too Many Requests", "insufficient_quota")}
+
+
 class OpenAIStandIn:
     """A socket server in the SDK's place; `mode` says how it fails."""
 
     def __init__(self, mode: str):
         self.mode, self.connections = mode, 0
+        self.bodies: list[dict] = []  # each request's JSON, as the SDK sent it
         self._held: list[asyncio.StreamWriter] = []
 
     async def __aenter__(self) -> "OpenAIStandIn":
@@ -64,16 +71,16 @@ class OpenAIStandIn:
         head = await reader.readuntil(b"\r\n\r\n")
         length = next(int(line.split(b":")[1]) for line in head.split(b"\r\n")
                       if line.lower().startswith(b"content-length"))
-        await reader.readexactly(length)
+        self.bodies.append(json.loads(await reader.readexactly(length)))
         if self.mode == "silent":  # took the request, says nothing
             self._held.append(writer)
             return
-        if self.mode == "account":
-            body = json.dumps({"error": {"message": "Incorrect API key", "type":
-                                         "invalid_request_error", "code": "invalid_api_key"}})
-            writer.write(b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n"
+        if self.mode in REFUSALS:
+            status, code = REFUSALS[self.mode]
+            body = json.dumps({"error": {"message": "refused", "type": code, "code": code}})
+            writer.write(b"HTTP/1.1 %s\r\ncontent-type: application/json\r\n"
                          b"x-request-id: req_x\r\ncontent-length: %d\r\n\r\n%s"
-                         % (len(body), body.encode()))
+                         % (status, len(body), body.encode()))
             await writer.drain()
             writer.close()
             return
@@ -87,8 +94,8 @@ class OpenAIStandIn:
         writer.close()  # "closes": the host dies mid-reply
 
 
-def _provider(port: int | None, monkeypatch, *, wait: float = 3600.0) -> tuple[
-        ResilientProvider, Breakers]:
+def _provider(port: int | None, monkeypatch, *, wait: float = 3600.0,
+              unchecked: bool = False) -> tuple[ResilientProvider, Breakers]:
     """Large limits unless a case is about them: a refused or closed call must not wait on
     one (if it did, pytest's hang guard would end the test)."""
     if port is None:  # a port nothing listens on: refused
@@ -98,6 +105,7 @@ def _provider(port: int | None, monkeypatch, *, wait: float = 3600.0) -> tuple[
     monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{port}/v1")
     openai = OpenAIProvider("test-key", http_client=httpx.AsyncClient(timeout=None))
     breakers = Breakers()
+    breakers["openai"].unchecked = unchecked
     rp = ResilientProvider(Route(openai, GenerateOptions(model="m", max_output_tokens=50)),
                            None, breakers, scheduler=FairScheduler({"openai": 4}, global_slots=4),
                            stall_first_s=wait, stall_gap_s=wait)
@@ -147,3 +155,16 @@ async def test_a_host_that_goes_quiet_mid_reply_ends_on_the_gap(monkeypatch):
         with pytest.raises(ProviderStalled) as caught:
             await _ask(rp)
     assert caught.value.cause == "output_stopped" and server.connections == 2
+
+
+@pytest.mark.parametrize("mode", list(REFUSALS))
+async def test_the_first_request_since_startup_finds_a_refused_account_at_once(monkeypatch,
+                                                                              mode):
+    """The account check (R24 step 5.8): its one minimal call is refused, and that is the
+    person's error; the coach's own call is never sent."""
+    async with OpenAIStandIn(mode) as server:
+        rp, breakers = _provider(server.port, monkeypatch, unchecked=True)
+        with pytest.raises(AccountFailure):
+            await _ask(rp)
+    assert server.connections == 1 and breakers["openai"].account
+    assert server.bodies[0]["max_output_tokens"] == CHECK_TOKENS  # the check, not the coach

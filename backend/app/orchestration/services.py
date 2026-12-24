@@ -83,4 +83,11 @@ def get_services() -> Services:
                               http_client=httpx.AsyncClient(timeout=None))
     # No Tavily key: web search is off and the coaches answer without sources
     search = get_web_search(get_state_store()) if settings.tavily_api_key else None
-    return build_services(provider, search=search)
+    built = build_services(provider, search=search)
+    built.breaker.unchecked = True  # the first request asks the account (owner's 3a)
+    return built
+
+
+def get_chat_breaker() -> CircuitBreaker:
+    """The chat provider's breaker, for /ready."""
+    return get_services().breaker
