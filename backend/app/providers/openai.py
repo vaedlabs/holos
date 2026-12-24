@@ -13,6 +13,11 @@ call. Nothing reaches the user from here: the result is built from the final
 
 The request ID (`x-request-id`, which OpenAI support can look up) is reported to
 `opened` when the headers arrive, and carried on the result and on every error.
+
+No call has a limit at the HTTP layer (NO_LIMIT, each call's; else the SDK's hidden 600 s
+applies): the ResilientProvider's header wait ends a call that never connects or sends no
+headers, its gap rule one that stops sending events, and nothing ends one that is writing
+(R24, E097 #6).
 """
 
 import base64
@@ -54,6 +59,8 @@ OUTPUT_EVENTS = frozenset({
     "response.refusal.delta",
 })
 FINAL_EVENTS = frozenset({"response.completed", "response.incomplete"})
+# A host that never answers the connect is silent too: the header wait ends it (R24)
+NO_LIMIT = httpx.Timeout(None)
 
 
 class OpenAIProvider:
@@ -85,7 +92,7 @@ class OpenAIProvider:
             "reasoning": {"effort": options.reasoning},
             "store": False,
             "stream": True,
-            "timeout": options.timeout_s,
+            "timeout": NO_LIMIT,
         }
         if system:
             request["instructions"] = system
@@ -143,7 +150,7 @@ class OpenAIProvider:
         """The final Response of a streamed call."""
         async with await self._client.responses.create(**request) as stream:
             opened(stream.response.headers.get("x-request-id"))
-            async for event in stream:
+            async for event in stream:  # ends: the final event, or the stream's close
                 if progress is not None:
                     progress(event.type in OUTPUT_EVENTS)
                 if event.type in FINAL_EVENTS:

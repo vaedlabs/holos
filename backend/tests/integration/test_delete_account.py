@@ -36,7 +36,7 @@ async def _fill(async_engine, user_id: int) -> None:
             await conn.execute(sa.insert(table).values(**values))
         key = f"user:{user_id}"
         for statement in (
-            "INSERT INTO inflight_leases VALUES (:k, 't', now())",
+            "INSERT INTO inflight_leases (principal_key, trace_id) VALUES (:k, 't')",
             "INSERT INTO principal_flags VALUES (:k, now())",
             "INSERT INTO rate_counters VALUES (:km, now(), 1)",
             "INSERT INTO spend (key, period, period_start) VALUES (:k, 'day', now())",

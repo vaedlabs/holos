@@ -2,8 +2,6 @@
 person gets 503 `server_busy` with Retry-After, readable by the browser (CORS and the
 security headers), never a bare 500."""
 
-import asyncio
-
 import pytest
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,13 +60,13 @@ async def test_a_database_that_refuses_connections(async_engine):
 async def test_a_full_connection_pool(async_engine):
     store = StateStore(async_engine)
     me = await make_account(store, async_engine)
+    # clock: test_scaled_limit
     tiny = create_async_engine(psycopg_url(TEST_URL), pool_size=1, max_overflow=0,
                                pool_timeout=0.2)
     try:
         async with tiny.connect() as held:  # the only connection, in use
             await held.execute(text("SELECT 1"))
-            _busy(await asyncio.wait_for(
-                call(_app(StateStore(tiny)), me, "GET", "/profile/check"), 10))
+            _busy(await call(_app(StateStore(tiny)), me, "GET", "/profile/check"))
     finally:
         await tiny.dispose()
 
@@ -113,11 +111,11 @@ async def test_a_crud_route_with_the_database_refusing(async_engine, method, pat
 async def test_a_crud_route_with_its_pool_full(async_engine, method, path, body):
     store = StateStore(async_engine)
     me = await make_account(store, async_engine)
+    # clock: test_scaled_limit
     tiny = create_engine(psycopg_url(TEST_URL), pool_size=1, max_overflow=0, pool_timeout=0.2)
     try:
         with tiny.connect() as held:  # the only connection, in use
             held.execute(text("SELECT 1"))
-            _busy(await asyncio.wait_for(
-                call(_crud_app(store, async_engine, tiny), me, method, path, json=body), 10))
+            _busy(await call(_crud_app(store, async_engine, tiny), me, method, path, json=body))
     finally:
         tiny.dispose()

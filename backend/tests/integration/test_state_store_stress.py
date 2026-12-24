@@ -69,7 +69,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
             outcomes[res is not None] += 1
             if res is None:
                 continue
-            await asyncio.sleep(r.random() / 200)
+            await asyncio.sleep(r.random() / 200)  # clock: test_slow_peer
             if r.random() < 0.3:
                 await store.cancel(res)
                 continue
@@ -81,7 +81,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
                 credited[k.key] += used
 
     watcher = asyncio.create_task(monitor())
-    await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
+    await asyncio.gather(*(worker(n) for n in range(WORKERS)))
     running = False
     await watcher
 
@@ -99,7 +99,7 @@ async def test_spend_never_passes_a_cap_and_settles_exactly(store, async_engine,
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-async def test_leases_never_double_held(store, async_engine, seed):
+async def test_leases_never_double_held(store, async_engine, seed, other):
     principals = ["guest:a", "guest:b", "guest:c", "guest:d", "guest:e"]
     holders: dict[str, str] = {}
     ip_holders: set[str] = set()
@@ -112,8 +112,8 @@ async def test_leases_never_double_held(store, async_engine, seed):
         for i in range(20):
             principal = r.choice(principals)
             trace = f"w{n}-{i}"
-            result = await store.acquire_lease(principal, trace, ip_key="ipk")
-            if not result.acquired:
+            result = await store.admit(principal, trace, ip_key="ipk", worker_key=other.key)
+            if not result.admitted:
                 assert result.retry_after >= 1
                 continue
             acquired += 1
@@ -123,12 +123,12 @@ async def test_leases_never_double_held(store, async_engine, seed):
             ip_holders.add(trace)
             if len(ip_holders) > limits.INFLIGHT_PER_GUEST_IP:
                 problems.append(f"{len(ip_holders)} requests on one IP key")
-            await asyncio.sleep(r.random() / 100)
+            await asyncio.sleep(r.random() / 100)  # clock: test_slow_peer
             del holders[principal]
             ip_holders.discard(trace)
             await store.release_lease(principal, trace, ip_key="ipk")
 
-    await asyncio.wait_for(asyncio.gather(*(worker(n) for n in range(WORKERS))), timeout=60)
+    await asyncio.gather(*(worker(n) for n in range(WORKERS)))
     assert problems == [], f"seed {seed}: {problems[:3]}"
     assert acquired > 20  # the run really exercised the leases
     assert await _rows(async_engine, "SELECT * FROM inflight_leases") == []
@@ -151,14 +151,13 @@ async def test_each_write_commits_once_under_racing_confirms(store, async_engine
 
     async def commit(session, payload):
         commits[payload["n"]] += 1
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # clock: test_slow_peer
         session.add(WorkoutLog(user_id=user_id, notes=str(payload["n"])))
         await session.flush()
         return {"logged": payload["n"]}
 
-    results = await asyncio.wait_for(asyncio.gather(*(
-        store.confirm_write(w, user_id, allow, commit) for w in writes for _ in range(3)
-    )), timeout=60)
+    results = await asyncio.gather(*(
+        store.confirm_write(w, user_id, allow, commit) for w in writes for _ in range(3)))
     assert all(r.status_code == 200 for r in results)
     assert commits == Counter(range(10)), "each write committed exactly once"
     logs = await _rows(async_engine, "SELECT notes FROM workout_logs")

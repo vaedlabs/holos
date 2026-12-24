@@ -31,7 +31,7 @@ from .base import NoCapacity
 # needs only its slots (owner, 16 Nov 2026: more providers later)
 SEARCH_PROVIDERS = frozenset({"tavily"})
 # The average slot time starts at the measured physical p50 and follows real calls
-SLOT_TIME_START_S = speeds.PHYSICAL.p50
+SLOT_TIME_START_S = speeds.PHYSICAL.p50  # clock: stage_deadlines
 SLOT_TIME_WEIGHT = 0.1  # weight of each new call in the running average
 
 
@@ -118,6 +118,7 @@ class FairScheduler:
             if start_by is None:
                 await waiter.future
             else:
+                # clock: stage_deadlines
                 async with asyncio.timeout(max(start_by - self._clock(), 0)):
                     await waiter.future
         except NoCapacity:
@@ -174,7 +175,7 @@ class FairScheduler:
     def _dispatch(self) -> None:
         """Grant free slots, visiting waiting principals in turn (round-robin)."""
         granted = True
-        while granted and self._waiting:
+        while granted and self._waiting:  # ends: a count: the waiting callers
             granted = False
             for principal in list(self._waiting):
                 queue = self._waiting[principal]

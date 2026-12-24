@@ -26,7 +26,7 @@ from app.providers import Breakers, CallPlan, ResilientProvider, Route, Turn
 from app.providers.openai import OpenAIProvider
 
 # Real API calls: longer than the 60 s limit on every other test
-pytestmark = [pytest.mark.paid, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.paid, pytest.mark.timeout(300)]  # clock: test_hang_guard
 
 load_dotenv(".env")
 

@@ -11,11 +11,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.agents.tools import AGENT_TOOLS, ToolContext, WebSearch
+from app.agents.tools.base import TurnEntries
 from app.data.engine import make_async_engine
 from app.data.state_store import SpendKey, StateStore
 from app.models import NutritionLog, User, WorkoutLog
 
-from ..unit.tools.conftest import Clock, FakeSearchClient
+from ..unit.tools.conftest import FakeSearchClient
 from ..unit.tools.test_write_and_read_tools import WRITES
 from .conftest import TEST_URL
 
@@ -37,7 +38,7 @@ async def two_users(sessions):
         bob = User(email="b@x.io", username="bob", password_hash="h")
         s.add_all([alice, bob])
         await s.flush()
-        s.add_all([
+        s.add_all([  # clock: test_data_time
             WorkoutLog(user_id=alice.id, workout_date=now - timedelta(days=1), notes="yesterday"),
             WorkoutLog(user_id=alice.id, workout_date=now, notes="today"),
             WorkoutLog(user_id=alice.id, workout_date=now - timedelta(days=20), notes="old"),
@@ -96,11 +97,12 @@ async def test_writes_never_commit(sessions, two_users, async_engine):
 async def test_search_credits_use_the_state_store(async_engine):
     client = FakeSearchClient()
     store = StateStore(async_engine)
-    service = WebSearch(client, store, Clock())
+    service, turn = WebSearch(client, store), TurnEntries()  # one message's coaches
     key = SpendKey("session:a", "day", DAY, cap_credits=1)
 
     def ctx():
-        return ToolContext(mode="guest", trace_id="t", search=service, search_keys=[key])
+        return ToolContext(mode="guest", trace_id="t", search=service, search_keys=[key],
+                           turn=turn)
 
     assert (await TOOLS["web_search"].run({"query": "first"}, ctx()))["status"] == "ok"
     capped = ctx()
@@ -155,7 +157,7 @@ def two_users_sync(clean):
 async def test_concurrent_tool_round_on_one_context(sessions, two_users, async_engine):
     """C.10 runs one round's tool calls at the same time on one request context."""
     alice, _ = two_users
-    service = WebSearch(FakeSearchClient(delay=0.02), StateStore(async_engine), Clock())
+    service = WebSearch(FakeSearchClient(delay=0.02), StateStore(async_engine))
     key = SpendKey("session:r", "day", DAY, cap_credits=10)
     ctx = ToolContext(mode="account", trace_id="t", user_id=alice, sessions=sessions,
                       search=service, search_keys=[key])
@@ -163,7 +165,7 @@ async def test_concurrent_tool_round_on_one_context(sessions, two_users, async_e
              for k in ("workout", "meal", "practice")]
     calls += [TOOLS["web_search"].run({"query": f"query {i}"}, ctx) for i in range(2)]
     calls += [TOOLS[name].run(args, ctx) for name, (_, args, _) in WRITES.items()]
-    results = await asyncio.wait_for(asyncio.gather(*calls), timeout=20)
+    results = await asyncio.gather(*calls)
 
     assert [len(r["entries"]) for r in results[:3]] == [2, 0, 0]
     assert all(r["status"] == "ok" for r in results[3:5])

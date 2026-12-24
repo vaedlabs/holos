@@ -32,7 +32,7 @@ def lunchtime_said() -> datetime:
     """The latest 12:30 UTC that has passed: a turn's time in the tests."""
     now = datetime.now(UTC)
     said = now.replace(hour=12, minute=30, second=0, microsecond=0)
-    return said if said <= now else said - timedelta(days=1)
+    return said if said <= now else said - timedelta(days=1)  # clock: test_data_time
 
 
 @pytest.fixture(autouse=True)

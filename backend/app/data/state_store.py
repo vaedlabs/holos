@@ -24,6 +24,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.config import limits
+from app.data.liveness import alive_sql
+from app.data.stream_store import held_s
 
 
 def hash_session_id(raw_id: str) -> str:
@@ -39,12 +41,6 @@ class SessionInfo:
     ip_key: str
     created_at: datetime
     expires_at: datetime
-
-
-@dataclass(frozen=True)
-class LeaseResult:
-    acquired: bool
-    retry_after: int = 0  # seconds, for the 429 Retry-After header
 
 
 @dataclass(frozen=True)
@@ -105,7 +101,7 @@ CommitWrite = Callable[[AsyncSession, dict[str, Any]], Awaitable[dict[str, Any]]
 
 _SESSION_COLUMNS = "id_hash, mode, user_id, ip_key, created_at, expires_at"
 
-_HIT = text(
+_HIT = text(  # clock: data_rules
     "INSERT INTO rate_counters (key, window_start, count) VALUES (:key, "
     "COALESCE(CAST(:start AS timestamptz), "
     "to_timestamp(floor(extract(epoch FROM now()) / :s) * :s)), 1) "
@@ -114,23 +110,35 @@ _HIT = text(
     "ceil(extract(epoch FROM window_start + make_interval(secs => :s) - now()))"
 )
 
+# A lease is held while its worker's lock is held and the request deadline and grace (from
+# taken_at) haven't passed (R24, E097: no TTL). A dead worker's lease is free the moment its
+# lock goes; a frozen one's at the deadline (clock: request_deadline). Only the row's own
+# columns and pg_locks: a competing upsert re-reads the row at its latest version, where a
+# subquery on chat_requests would read the statement's older snapshot (three leases at once)
+# clock: request_deadline
+_HELD = ("(inflight_leases.taken_at + make_interval(secs => :held) > clock_timestamp() "
+         f"AND {alive_sql('inflight_leases.worker_key')})")
+
 _LEASE_UPSERT = text(
-    "INSERT INTO inflight_leases (principal_key, trace_id, expires_at) "
-    "VALUES (:key, :trace, now() + :ttl) "
-    "ON CONFLICT (principal_key) DO UPDATE "
-    "SET trace_id = excluded.trace_id, expires_at = excluded.expires_at "
-    "WHERE inflight_leases.expires_at < now() "
+    "INSERT INTO inflight_leases (principal_key, trace_id, worker_key) "
+    "VALUES (:key, :trace, :worker) "
+    "ON CONFLICT (principal_key) DO UPDATE SET trace_id = excluded.trace_id, "
+    "worker_key = excluded.worker_key, taken_at = clock_timestamp() "
+    f"WHERE NOT {_HELD} "
     "RETURNING trace_id"
 )
 
 _SLOT_INSERT = text(
-    "INSERT INTO inflight_leases (principal_key, trace_id, expires_at) "
-    "VALUES (:key, :trace, now() + :ttl) ON CONFLICT DO NOTHING RETURNING trace_id"
+    "INSERT INTO inflight_leases (principal_key, trace_id, worker_key) "
+    "VALUES (:key, :trace, :worker) ON CONFLICT DO NOTHING RETURNING trace_id"
 )
 _SLOT_TAKE_OVER = text(
-    "UPDATE inflight_leases SET trace_id = :trace, expires_at = now() + :ttl "
-    "WHERE principal_key = :key AND expires_at < now() RETURNING trace_id"
+    "UPDATE inflight_leases SET trace_id = :trace, worker_key = :worker, "
+    f"taken_at = clock_timestamp() WHERE principal_key = :key AND NOT {_HELD} "
+    "RETURNING trace_id"
 )
+# For the jobs (C.19): a lease nobody holds any more
+PURGE_LEASES = f"DELETE FROM inflight_leases WHERE NOT {_HELD}"
 
 
 def _not_negative(**amounts) -> None:
@@ -240,46 +248,37 @@ class StateStore:
 
     # --- In-flight leases (C.13) ---
 
-    async def acquire_lease(
-        self, principal_key: str, trace_id: str, ip_key: str | None = None
-    ) -> LeaseResult:
-        """One request in flight per principal. Guests (ip_key given) also take one of
-        the IP key's slots, in the same transaction: both or neither."""
-        try:
-            async with self._engine.begin() as conn:
-                await self._take_lease(conn, principal_key, trace_id)
-                if ip_key is not None:
-                    await self._take_ip_slot(conn, ip_key, trace_id)
-        except _Refused as refused:
-            return LeaseResult(False, refused.retry_after)
-        return LeaseResult(True)
-
-    async def _take_lease(self, conn: AsyncConnection, key: str, trace_id: str) -> None:
+    async def _take_lease(self, conn: AsyncConnection, key: str, trace_id: str,
+                          worker_key: int | None) -> None:
         taken = await conn.execute(
-            _LEASE_UPSERT, {"key": key, "trace": trace_id, "ttl": limits.LEASE_TTL}
+            _LEASE_UPSERT, {"key": key, "trace": trace_id, "held": held_s(),
+                            "worker": worker_key}
         )
         if taken.one_or_none() is None:
             raise _Refused(await self._seconds_left(conn, [key]), "lease")
 
-    async def _take_ip_slot(self, conn: AsyncConnection, ip_key: str, trace_id: str) -> None:
+    async def _take_ip_slot(self, conn: AsyncConnection, ip_key: str, trace_id: str,
+                            worker_key: int | None) -> None:
         slots = [f"ip:{ip_key}:{n}" for n in range(limits.INFLIGHT_PER_GUEST_IP)]
-        await self._take_slot(conn, slots, trace_id, "ip_slot")
+        await self._take_slot(conn, slots, trace_id, "ip_slot", worker_key)
 
-    async def _take_global_slot(self, conn: AsyncConnection, count: int, trace_id: str) -> None:
+    async def _take_global_slot(self, conn: AsyncConnection, count: int, trace_id: str,
+                                worker_key: int | None) -> None:
         # Start at a random slot, so requests at the same moment rarely wait on one row
         first = random.randrange(count)
         slots = [f"global:{(first + n) % count}" for n in range(count)]
-        await self._take_slot(conn, slots, trace_id, "global_slot")
+        await self._take_slot(conn, slots, trace_id, "global_slot", worker_key)
 
     async def _take_slot(
-        self, conn: AsyncConnection, slots: list[str], trace_id: str, name: str
+        self, conn: AsyncConnection, slots: list[str], trace_id: str, name: str,
+        worker_key: int | None,
     ) -> None:
         """Take the first free slot. Not the lease upsert: ON CONFLICT DO UPDATE locks
         the row even when its WHERE fails, so each taken slot passed over would stay
         locked to the end of the transaction, and two requests scanning in different
         orders deadlock. INSERT ... DO NOTHING and a conditional UPDATE keep no lock on
         a row they don't take, so a transaction never waits while holding a slot."""
-        params = {"trace": trace_id, "ttl": limits.LEASE_TTL}
+        params = {"trace": trace_id, "held": held_s(), "worker": worker_key}
         for slot in slots:
             for statement in (_SLOT_INSERT, _SLOT_TAKE_OVER):
                 taken = await conn.execute(statement, {**params, "key": slot})
@@ -289,26 +288,20 @@ class StateStore:
 
     @staticmethod
     async def _seconds_left(conn: AsyncConnection, keys: list[str], soonest: bool = False) -> int:
+        """Until the holders' request deadlines: the latest a lease can be held (advice in
+        Retry-After, clock: retry_after_hints)."""
         agg = "min" if soonest else "max"
         # clock_timestamp(), not now(): now() is when this transaction began, which may be
-        # before it waited on the winner's row, so a 60 s lease read as 61 s left
-        seconds = await conn.scalar(
+        # before it waited on the winner's row
+        seconds = await conn.scalar(  # clock: request_deadline
             text(
-                f"SELECT ceil(extract(epoch FROM {agg}(expires_at) - clock_timestamp())) "
+                f"SELECT ceil(extract(epoch FROM {agg}(taken_at) "
+                "+ make_interval(secs => :held) - clock_timestamp())) "
                 "FROM inflight_leases WHERE principal_key = ANY(:keys)"
             ),
-            {"keys": keys},
+            {"keys": keys, "held": held_s()},
         )
         return max(int(seconds or 0), 1)
-
-    async def renew_leases(self, trace_id: str) -> None:
-        """A running request keeps its leases and slots: LEASE_TTL bounds how long a
-        dead worker's lease lasts, not how long a request may run (90 s, C.10)."""
-        async with self._engine.begin() as conn:
-            await conn.execute(
-                text("UPDATE inflight_leases SET expires_at = now() + :ttl "
-                     "WHERE trace_id = :trace AND expires_at > now()"),
-                {"ttl": limits.LEASE_TTL, "trace": trace_id})
 
     async def release_lease(
         self, principal_key: str, trace_id: str, ip_key: str | None = None
@@ -337,6 +330,7 @@ class StateStore:
         global_slots: int = 0,
         counters: tuple[Counter, ...] = (),
         claim: tuple[uuid.UUID, int | None] | None = None,
+        worker_key: int | None = None,
     ) -> AdmitResult:
         """Everything a chat request takes, in one transaction: the request claim
         (`chat_requests`), the principal's lease, an IP slot (guests), a global slot,
@@ -345,13 +339,13 @@ class StateStore:
         try:
             async with self._engine.begin() as conn:
                 if claim is not None and not await self._claim(conn, principal_key, *claim,
-                                                               trace_id):
+                                                               trace_id, worker_key):
                     raise _Refused(by="duplicate")
-                await self._take_lease(conn, principal_key, trace_id)
+                await self._take_lease(conn, principal_key, trace_id, worker_key)
                 if ip_key is not None:
-                    await self._take_ip_slot(conn, ip_key, trace_id)
+                    await self._take_ip_slot(conn, ip_key, trace_id, worker_key)
                 if global_slots:
-                    await self._take_global_slot(conn, global_slots, trace_id)
+                    await self._take_global_slot(conn, global_slots, trace_id, worker_key)
                 for counter in counters:
                     count, retry_after = await self._hit(conn, counter.key, counter.window,
                                                          counter.window_start)
@@ -612,25 +606,28 @@ class StateStore:
 
     async def claim_request(
         self, principal_key: str, client_request_id: uuid.UUID, user_id: int | None,
-        trace_id: str,
+        trace_id: str, worker_key: int | None = None,
     ) -> bool:
         """True for the first claim of (principal, client_request_id); False for a
         duplicate. The claim is the request's `chat_requests` row (Part E #34)."""
         async with self._engine.begin() as conn:
-            return await self._claim(conn, principal_key, client_request_id, user_id, trace_id)
+            return await self._claim(conn, principal_key, client_request_id, user_id, trace_id,
+                                     worker_key)
 
     @staticmethod
     async def _claim(
         conn: AsyncConnection, principal_key: str, client_request_id: uuid.UUID,
-        user_id: int | None, trace_id: str,
+        user_id: int | None, trace_id: str, worker_key: int | None,
     ) -> bool:
+        """The request, with the key of the process that will run it (the one admitting)."""
         claimed = await conn.execute(
             text(
                 "INSERT INTO chat_requests (principal_key, client_request_id, user_id, "
-                "trace_id) VALUES (:key, :rid, :uid, :trace) ON CONFLICT DO NOTHING "
-                "RETURNING trace_id"
+                "trace_id, worker_key) VALUES (:key, :rid, :uid, :trace, :worker) "
+                "ON CONFLICT DO NOTHING RETURNING trace_id"
             ),
-            {"key": principal_key, "rid": client_request_id, "uid": user_id, "trace": trace_id},
+            {"key": principal_key, "rid": client_request_id, "uid": user_id, "trace": trace_id,
+             "worker": worker_key},
         )
         return claimed.one_or_none() is not None
 

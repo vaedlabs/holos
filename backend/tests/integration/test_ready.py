@@ -41,7 +41,7 @@ async def silent_port():
 
     async def hold(reader, writer):
         held.append(writer)
-        await asyncio.sleep(3600)
+        await asyncio.sleep(3600)  # clock: test_slow_peer
 
     server = await asyncio.start_server(hold, "127.0.0.1", 0)
     yield server.sockets[0].getsockname()[1]

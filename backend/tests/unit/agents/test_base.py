@@ -368,12 +368,12 @@ async def test_the_prefix_is_long_enough_to_cache(cls):
 
 
 async def test_tool_calls_in_one_round_run_at_the_same_time():
-    # Each call waits for the other at a barrier: run one after the other, neither gets
-    # through (each gives up after 5 s) and `met` stays empty
+    # Each call waits for the other at a barrier: run one after the other, the first waits
+    # for ever and the run's guard names this test
     barrier, met = asyncio.Barrier(2), []
 
     async def slow(args, ctx):
-        await asyncio.wait_for(barrier.wait(), 5)
+        await barrier.wait()
         met.append(args.query)
         return {"ok": True}
 

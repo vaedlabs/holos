@@ -50,7 +50,8 @@ async def keys(engine, statement):
     return sorted(row[0] for row in await sql(engine, statement))
 
 
-async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, async_engine):
+async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, async_engine,
+                                                                        other):
     user = await make_user(async_engine)
     for name, mode, uid, ends in (("guest-old", "guest", None, "-1 second"),
                                   ("guest-new", "guest", None, "1 minute"),
@@ -59,10 +60,13 @@ async def test_sessions_leases_flags_writes_and_invites_go_when_expired(jobs, as
         await sql(async_engine, "INSERT INTO sessions (id_hash, mode, user_id, ip_key, "
                   "expires_at) VALUES (:h, :m, :u, 'ipk', now() + CAST(:e AS interval))",
                   h=name, m=mode, u=uid, e=ends)
-    for key, ends in (("user:1", "-1 second"), ("user:2", "30 seconds"),
-                      ("global:0", "-1 second"), ("ip:k:0", "30 seconds")):
+    # A lease goes when its worker is dead or the request deadline has passed
+    for key, worker, age in (("user:1", None, "0 seconds"), ("user:2", other.key, "0 seconds"),
+                             ("global:0", other.key, "200 seconds"),
+                             ("ip:k:0", other.key, "0 seconds")):
         await sql(async_engine, "INSERT INTO inflight_leases (principal_key, trace_id, "
-                  "expires_at) VALUES (:k, :k, now() + CAST(:e AS interval))", k=key, e=ends)
+                  "worker_key, taken_at) VALUES (:k, :k, :w, now() - CAST(:a AS interval))",
+                  k=key, w=worker, a=age)
     for key, at in (("old", "31 minutes"), ("new", "29 minutes")):
         await sql(async_engine, "INSERT INTO principal_flags (principal_key, crisis_at) "
                   "VALUES (:k, now() - CAST(:a AS interval))", k=key, a=at)
@@ -144,6 +148,7 @@ async def test_streams_terms_and_queued_image_deletions(async_engine):
         await streams.append(trace, [(0, "step", {})])
         await sql(async_engine, "UPDATE chat_requests SET created_at = now() - "
                   "CAST(:a AS interval) WHERE trace_id = :t", a=age, t=trace)
+    # clock: test_data_time
     await sql(async_engine, "UPDATE stream_events SET created_at = now() - interval '11 min' "
               "WHERE trace_id = 't-new'")
     await streams.append("t-new", [(1, "step", {})])
@@ -185,6 +190,7 @@ async def _hold_lock(engine, held: asyncio.Event, release: asyncio.Event):
 
 
 async def test_only_one_process_runs_the_tasks(jobs, async_engine):
+    # clock: test_data_time
     await sql(async_engine, "INSERT INTO principal_flags (principal_key, crisis_at) "
               "VALUES ('old', now() - interval '1 hour')")
     held, release = asyncio.Event(), asyncio.Event()
@@ -249,7 +255,7 @@ async def test_the_loop_runs_every_interval_and_survives_a_failed_run(async_engi
                 raise ConnectionError("database down")
             return {}
 
-    async def sleep(seconds):
+    async def sleep(seconds):  # clock: test_fake_clock
         waits.append(seconds)
         if len(waits) == 3:
             raise asyncio.CancelledError  # the app stopping
@@ -268,8 +274,8 @@ async def test_stop_ends_a_run_in_progress(async_engine, monkeypatch):
 
     monkeypatch.setattr(Jobs, "_terms", hangs)
     task = scheduler.start(Jobs(async_engine, Images()))
-    await asyncio.wait_for(started.wait(), 5)
-    await asyncio.wait_for(scheduler.stop(task), 5)
+    await started.wait()
+    await scheduler.stop(task)
     assert task.cancelled()
     monkeypatch.undo()
     assert await Jobs(async_engine, Images()).run_once() is not None  # its lock is gone
@@ -279,7 +285,7 @@ async def test_a_new_day_resets_the_day_caps_only(async_engine, jobs):
     store = StateStore(async_engine)
     me = await account(store, async_engine)
     evening = datetime(2026, 11, 5, 23, 59, tzinfo=UTC)
-    morning = evening + timedelta(minutes=2)
+    morning = evening + timedelta(minutes=2)  # clock: test_data_time
     for now in (evening, morning):
         await store.settle(await store.reserve(spend_keys(me, now), Decimal("0.01")),
                            Decimal("0.03"))
@@ -309,7 +315,9 @@ async def test_rule_hits_are_counted_once_and_outlive_guest_rows(async_engine, j
         await background.write(async_engine, background.Outcome(
             Trace(trace), None, None, decisions=[blocked, warned, blocked]))
     await background.write(async_engine, background.Outcome(Trace("t3"), None, None))
+    # clock: test_data_time
     await sql(async_engine, "UPDATE gate_decisions SET created_at = now() - interval '5 hours'")
+    # clock: test_data_time
     await sql(async_engine, "UPDATE traces SET created_at = now() - interval '5 hours'")
 
     await jobs.run_once()

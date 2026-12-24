@@ -96,6 +96,7 @@ async def test_the_same_import_id_imports_once(app, store, async_engine):
 async def test_entries_that_cant_be_read_are_skipped_and_listed(app, store, async_engine):
     me = await account(store, async_engine)
     bad = _log("workout", {**BRIDGES, "catalogue_id": "no_such_exercise"})
+    # clock: test_data_time
     future = _log("workout", BRIDGES, at=datetime.now(UTC) + timedelta(days=3))
     response = await _import(app, me, _body(logs=[bad, _log("meal", {"meal": "lunch",
                                                                       "foods": [DAL]}), future]))

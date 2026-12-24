@@ -1,0 +1,319 @@
+# Every clock in Holos: a timeout, sleep, poll, TTL, deadline or timer (CLAUDE.md, "No
+# clocks"). A clock stays only with the owner's approval and a case: what it decides, and why
+# no signal (an error code, an event, a closed connection, a task's end) can decide it.
+#
+# status:
+#   kept      a silent stage or the promise to the person: approved, value and case below
+#   rule      time is the product rule itself (how long data or a session lasts)
+#   calendar  date arithmetic on the person's dates, not a wait
+#   remove    to be replaced by a signal or a count in R24; `by` names the replacement
+#   removed   replaced; `by` names what replaced it (the entry stays as the record)
+#   fake      the fake provider's simulated delays (LLM_MODE=fake and tests), never in production
+#   test      a test's own clock (R24 step 4's sort); never in the app
+#
+# R24 step 1 (23 Dec 2026): the inventory. From step 4, tests/unit/test_no_clocks.py requires a
+# `clock: <id>` comment at each clock in the code (the app, evalkit, the frontend and the
+# tests) naming a live entry here, and each live entry named somewhere, unless `in_code:
+# false` (a server's or a library's own clock). Each loop in the app says what ends it
+# (`ends:`). Decisions: E087, E097; measurements: D100, D101.
+
+clocks:
+  # --- The promise to the person (E097 #6: an answer started, or an error, within 90 s) ---
+  - id: request_deadline
+    where: app/config/limits.py REQUEST_DEADLINE_S; app/config/speeds.py DEADLINE_GRACE_S; app/orchestration/worker.py the job's timeout scope and its call_later; app/data/stream_store.py held_s (a frozen worker's lease and stream end at it)
+    decides: a turn that has neither started an answer nor failed by 90 s (+ 5 s grace) ends with unavailable; a lease or stream whose worker froze with its lock held is free at the same time
+    why: the end of anything nobody foresaw; time is the promise
+    value: 90 s + 5 s
+    status: kept
+    approved: owner, E087 (1 Dec 2026), E097 #6 (23 Dec 2026)
+  - id: stage_deadlines
+    where: app/config/limits.py ROUTING_DEADLINE_S, AGENT_DEADLINE_S; app/config/speeds.py LOGGED_NOTE_S, READER_S, TIMEOUT_OVERSHOOT_S; app/providers/scheduler.py start_by
+    decides: how much of the 90 s each stage may use (router 5 s, a coach 60 s, the logged note 2.5 s, the reader 4 s) and the reserve a retry needs
+    why: shares of the promise; the router's 5 s lets Holos's rules route at once when the model is slow (R20)
+    value: 5 s, 60 s, 2.5 s, 4 s, 0.5 s
+    status: kept
+    approved: owner, R20 (1 Dec 2026), E097 #6
+  # --- Silent stages: a peer that sends nothing (D100, E097) ---
+  - id: model_headers_wait
+    where: app/providers/resilient.py STALL_FIRST_S, the watcher's asyncio.wait (_watched)
+    decides: a model call whose response headers haven't come
+    why: "before the headers OpenAI sends nothing; a slow server and a hung one look the same (D100: the whole wait is there)"
+    value: 20 s
+    status: kept
+    approved: owner, E097 #6
+  - id: model_gap
+    where: app/providers/resilient.py STALL_GAP_S
+    decides: a stream that stopped sending events once started
+    why: silence after the headers; D100's longest gap 0.75 s
+    value: 5 s
+    status: kept
+    approved: owner, E097 #6
+  - id: model_backup
+    where: app/providers/resilient.py the live p90 trigger, the p50 rule, asyncio.wait(timeout=) in the backup race
+    decides: a call still waiting past its kind's p90 (for its headers, if streaming) gets one backup; at most 10% of the last 200 calls
+    why: speed, not death; "slow" is a question of time
+    value: the live p90 per kind
+    status: kept
+    approved: owner, E097 #5
+  - id: model_non_streaming_total
+    where: app/providers/base.py GenerateOptions.timeout_s; app/providers/resilient.py the asyncio.timeout around a non-streaming call
+    decides: a non-streaming call that shows nothing until it ends
+    why: no events to watch
+    value: 25 s default, capped by the stage's deadline
+    status: kept
+    approved: owner, E097 #6
+  - id: model_retry_after
+    where: app/providers/resilient.py the sleep before a retry
+    decides: how long a retry waits when the provider's 429 or 5xx asks for it (Retry-After)
+    why: the provider's own answer, not a guess; with none the retry goes at once, and a wait longer than the time left gives the route up
+    value: the provider's Retry-After
+    status: kept
+    approved: owner, E097 (R24 step 3, own_backoff's replacement)
+  - id: db_watch
+    where: app/data/watch.py ASK_S, MISSES, _readable
+    decides: Postgres that stopped answering (a lost or frozen backend)
+    why: silence; a slow, alive backend is never ended (E087)
+    value: 5 s x 3
+    status: kept
+    approved: owner, E087 (2-3 Dec 2026), E097 #7
+  - id: db_statement
+    where: app/data/engine.py STATEMENT_TIMEOUT_S; the stuck limit derived from it (STATEMENT_TIMEOUT_S + ASK_S x MISSES)
+    decides: a statement still running; the sync routes have no other end
+    why: no deadline or cancel reaches a sync route's thread (E097 #3); to be set from measurements at real size (D101)
+    value: 30 s
+    status: kept
+    approved: owner, E087 (3 Dec 2026), E097 #3
+  - id: db_lock
+    where: app/data/engine.py LOCK_TIMEOUT_S
+    decides: a wait for a row lock held by a stuck or frozen transaction
+    why: the watcher treats a lock wait as alive (E097 #3)
+    value: 10 s
+    status: kept
+    approved: owner, E087, E097 #3
+  - id: db_deadlock
+    where: Postgres deadlock_timeout (server setting, not set by Holos)
+    in_code: false
+    decides: when Postgres checks a lock wait for a deadlock
+    why: Postgres's own rule; registered because the lock rule relies on it
+    value: 1 s (default)
+    status: kept
+    approved: owner, E097 #3, #7
+  - id: db_client_check
+    where: app/data/engine.py CLIENT_CHECK_S
+    decides: how often Postgres checks a long statement's client is still connected
+    why: Postgres learns of a closed client only by checking
+    value: 10 s
+    status: kept
+    approved: owner, E097 #7
+  - id: db_connect
+    where: app/data/engine.py CONNECT_TIMEOUT_S
+    decides: a connection to Postgres that neither opens nor is refused
+    why: a silent host
+    value: 5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: db_keepalive
+    where: app/data/liveness.py KEEPALIVE_OPTIONS (server tcp_keepalives_idle, _interval, _count, tcp_user_timeout), KEEPALIVE_ARGS (libpq keepalives on the client)
+    decides: a host that vanished without closing its connection
+    why: no packet comes from a host without power or network (E097 #1)
+    value: about 25 s
+    status: kept
+    approved: owner, E097 #1
+  - id: db_cancel
+    where: psycopg 3.3.9's cancel on a cancelled await (library)
+    in_code: false
+    decides: how long a cancelled statement's cancel and end may take before the connection is closed
+    why: the library's rule; registered so it is known
+    value: 5 s + 5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: db_pool
+    where: app/data/engine.py ASYNC_POOL, SYNC_POOL pool_timeout
+    decides: a request waiting for a free connection
+    why: "the async chat path waits (bounded by admission's slots and the deadline); the sync pool fails at once (\"Holos is busy\")"
+    value: None (async) / 0 (sync)
+    status: kept
+    approved: owner, E097 #8
+  - id: photo_store
+    where: app/storage/images.py S3_CONNECT_TIMEOUT_S, S3_READ_TIMEOUT_S
+    decides: the photo store not answering
+    why: a silent host; a refusal is already at once. Its one retry goes at once (S3ImageStore._call), boto3 retrying none
+    value: 5 s + 10 s
+    status: kept
+    approved: owner, E097 #7
+  - id: web_search
+    where: app/agents/tools/web_search.py TIMEOUT_SECONDS, the SDK's own limit (it takes no "none"); no wait_for over it
+    decides: Tavily not answering (the coach answers without search)
+    why: a silent host
+    value: 5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: turnstile
+    where: app/orchestration/sessions.py TURNSTILE_TIMEOUT_S, each call's (the client in app/dependencies.py has none)
+    decides: Cloudflare Turnstile not answering
+    why: a silent host
+    value: 5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: flood_check
+    where: app/middleware/flood.py CHECK_TIMEOUT_S
+    decides: the flood check's query not answering (the request goes on unchecked)
+    why: a silent database must not hold every request; healthy p95 3 ms
+    value: 0.5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: readiness
+    where: app/config/limits.py READY_TIMEOUT_S; app/routers/health.py
+    decides: /ready answers db_not_responding
+    why: a host's probe needs an answer, not a hang
+    value: 1 s
+    status: kept
+    approved: owner, E097 #7
+  - id: stream_ping
+    where: app/orchestration/stream.py PING_S, with_pings
+    decides: when the server sends a ping on a quiet stream
+    why: proxies close idle streams by their own clock; the browser's silence limit needs something to hear
+    value: 15 s
+    status: kept
+    approved: owner, E097 #7
+  - id: browser_silence
+    where: frontend/lib/stream.js SILENCE_MS, in connect (the wait for headers) and read
+    decides: a stream that went quiet (a half-open connection), or a request whose headers never came
+    why: the browser gets no event for a dead network
+    value: 20 s
+    status: kept
+    approved: owner, E097 #2, #7
+  - id: retry_after_hints
+    where: app/orchestration/admission.py SERVER_BUSY_RETRY_S; app/middleware/error_handler.py DATABASE_RETRY_AFTER_S
+    decides: nothing; advice in a Retry-After header
+    why: waits on nothing; the browser waits for the person's tap
+    value: 5 s
+    status: kept
+    approved: owner, E097 #7
+  - id: test_hang_guard
+    where: backend/pytest.ini timeout (pytest-timeout, thread); pytest.mark.timeout for the paid and long modules, the paid tests' HTTP clients, the scenario generator's client (a script, outside pytest), the guard's own test. No wait_for or client limit inside a test; the run's guard ends a hang and names the test (R24 step 5.6)
+    decides: a test that hung
+    why: a hung test can't report itself
+    value: 60 s (paid modules 300 s)
+    status: kept
+    approved: owner, E087 (1 Dec 2026), E097 #7
+  # --- The tests' own (R24 step 4's sort; never in the app) ---
+  - id: test_slow_peer
+    where: tests, each tagged line
+    decides: how slow a stand-in for a dependency is (pg_sleep, a fake client's delay, a hung fake, the stress tests' jitter)
+    why: the test's subject is what Holos does while a peer is slow or silent; the time is the scenario, not a wait of Holos's
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_timing
+    where: tests (a sleep to let another task reach a point, or to show nothing happens within a while)
+    by: events each test awaits (a held fake call, a slot queue, the proxy's signals, the watcher's looks, worker.settle) and, for a lock, a NOWAIT probe at the moment Holos holds it or the signal of its statement's send (tests/integration/locks.py) (R24 steps 5.6 and 5.7)
+    status: removed
+  - id: test_poll
+    where: tests (a dropped session's lock, a held COMMIT, a cut-off transaction, a rate window's end)
+    by: a lock request that Postgres grants as the lock goes, the proxy's signal when Postgres answers the held COMMIT, and a burst run once more when a window's end split it (R24 step 5.7)
+    status: removed
+  - id: test_scaled_limit
+    where: tests, each tagged line
+    decides: an app clock shrunk for a test (pool, lock and statement limits on a test engine, the break suite's scale, the isolation test's speeds)
+    why: the app's clock under test, at a size a test can wait for
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_data_time
+    where: tests, each tagged line
+    decides: the age of a row a test makes (a session expired a second ago, a lease taken 200 s ago)
+    why: data, not a wait; the rules it tests are data_rules
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_fake_clock
+    where: tests, each tagged line
+    decides: a fake sleep or clock that moves time without waiting
+    why: makes a clock's test instant
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  - id: test_ticker
+    where: tests, each tagged line
+    decides: a ticker that measures how long the event loop was blocked
+    why: the measure of "never blocks the loop"; it waits on nothing of Holos's
+    status: test
+    approved: "pending: owner (R24 step 4)"
+  # --- Time is the rule (how long data and sessions last) ---
+  - id: data_rules
+    where: app/config/limits.py GUEST_IP_WINDOW, LOGIN_WINDOW, GUEST_SESSION_TTL, ACCOUNT_SESSION_IDLE, ACCOUNT_SESSION_MAX, INVITE_TTL, CRISIS_FLAG_TTL, DECIDED_WRITE_KEPT, REPEAT_WINDOW, FLOOD_WINDOW, PHOTO_RETENTION_DAYS, PHOTO_HELD, GUEST_LOGS_DAYS; app/data/stream_store.py EVENTS_KEPT, REQUESTS_KEPT; app/observability/terms.py KEEP_DAYS; app/orchestration/sessions.py NEW_SESSION_WINDOW; app/orchestration/admission.py MINUTE, DAY; app/jobs/scheduler.py FAILURE_WINDOW, ACCOUNT_COUNTERS_KEPT; app/cli.py invite expiry; frontend/lib/guestStore.js logsDays
+    decides: how long data, sessions, counters and flags last
+    why: time is the rule
+    value: as in each file
+    status: rule
+    approved: owner, the values in limits.py (C.12), E097 #7
+  - id: jobs_interval
+    where: app/jobs/scheduler.py INTERVAL_S, loop
+    decides: how often the retention jobs run
+    why: time is the rule (data expires by age)
+    value: 120 s
+    status: rule
+    approved: owner, E097 #7
+  # --- Date arithmetic, not waits ---
+  - id: calendar
+    where: app/agents/clock.py, app/agents/when.py, app/orchestration/repeats.py, app/orchestration/budget.py, app/data/repositories/logs.py, app/storage/import_guest.py FUTURE_SLACK, app/config/limits.py LOG_DATE_BACK, LOG_DATE_AHEAD, app/agents/schemas.py DURATION_MAX_S, ENDURANCE_MAX_S
+    decides: the person's dates and durations (yesterday, last month, a run's length)
+    why: "not a clock: nothing waits on it"
+    value: as in each file
+    status: calendar
+  # --- Removed in R24 (E097) ---
+  - id: photo_store_backoff
+    where: boto3's standard retry mode (app/storage/images.py s3_client), a random wait before each retry
+    by: S3ImageStore._call's one retry, sent at once, on the store's own failures only (R24 step 5.4)
+    status: removed
+  - id: photo_store_expect
+    where: botocore's Expect 100-continue on an upload, which waits up to 1 s for the store's go-ahead and then sends anyway
+    by: the handler unregistered in s3_client; the photo goes with its headers (R24 step 5.4)
+    status: removed
+  - id: model_connect
+    where: app/providers/openai.py CONNECT_S, TIMEOUT (each call's, and the client's in app/orchestration/services.py)
+    by: the header wait (model_headers_wait), which starts before the connect; a non-streaming call's total (owner, 24 Dec 2026, R24 step 5.1)
+    status: removed
+  - id: heartbeat
+    where: app/data/stream_store.py HEARTBEAT_S, DEAD_AFTER_S; app/orchestration/worker.py the heartbeat loop
+    by: the worker's advisory lock, released when its connection closes (step 2, app/data/liveness.py)
+    status: removed
+  - id: lease_ttl
+    where: app/config/limits.py LEASE_TTL; app/data/state_store.py renew and the lease upserts
+    by: the holder's lock in the upsert, and the request_deadline backstop (step 2; owner approved removal 23 Dec 2026)
+    status: removed
+  - id: stream_poll
+    where: app/orchestration/stream.py POLL_S
+    by: LISTEN/NOTIFY on holos_stream, and the worker's lock for its death (step 2)
+    status: removed
+  - id: still_working
+    where: app/orchestration/composer.py STILL_WORKING_S
+    by: a still_working step when a retry or the fallback starts (step 3, app/providers/resilient.py)
+    status: removed
+  - id: flood_skip
+    where: app/middleware/flood.py SKIP_AFTER_FAILURE_S
+    by: the next request checks again, each within flood_check (step 3)
+    status: removed
+  - id: breaker_time
+    where: app/providers/resilient.py BREAKER_WINDOW_S, BREAKER_COOLDOWN_S, ACCOUNT_COOLDOWN_S
+    by: "counts: 5 bad calls in a row open it; the next call is its one trial (step 3)"
+    status: removed
+  - id: backup_window
+    where: app/providers/resilient.py BACKUP_WINDOW_S
+    by: "a count: backups at most 10% of the last 200 calls (step 3)"
+    status: removed
+  - id: own_backoff
+    where: app/providers/resilient.py BASE_DELAY_S, MAX_DELAY_S, the retry sleep
+    by: one retry, at once; a Retry-After is honoured (model_retry_after) (step 3)
+    status: removed
+  - id: search_cache
+    where: app/agents/tools/web_search.py CACHE_TTL_SECONDS
+    by: a cache per message (TurnEntries.found) (step 3)
+    status: removed
+  - id: browser_backoff
+    where: frontend/lib/stream.js BACKOFF_MS, pause
+    by: reconnect at once while each brings something new; a refused one waits for the person's tap (step 3)
+    status: removed
+  # --- The fake provider ---
+  - id: fake_delays
+    where: app/providers/fake.py delay_s, step.seconds, step.silent, gap
+    decides: simulated model timing in fake mode and tests
+    why: a stand-in for a real model's time; never in production
+    status: fake

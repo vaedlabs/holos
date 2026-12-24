@@ -40,6 +40,7 @@ from app.storage.logs import insert_log
 from app.storage.profile import resolve_profile
 
 CHANGED = "This part of the conversation was changed outside Holos, so it wasn't imported."
+# clock: calendar
 FUTURE_SLACK = timedelta(days=1)  # a phone's clock may run ahead; more is a bad entry
 
 

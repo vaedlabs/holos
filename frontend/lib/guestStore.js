@@ -400,6 +400,7 @@ const size = (/** @type {unknown} */ value) => new TextEncoder().encode(JSON.str
 /** @param {GuestData} data @param {number} limit */
 function fit(data, limit) {
   let trimmed = true
+  // ends: a count: the entries to trim
   while (trimmed && size(data) > limit) trimmed = trimOldest(data)
 }
 

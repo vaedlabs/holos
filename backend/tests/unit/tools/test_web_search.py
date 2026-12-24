@@ -5,17 +5,18 @@ import pytest
 from app.agents.schemas import LogWorkoutArgs, StagedWrite
 from app.agents.tools import AGENT_TOOLS, WebSearch
 from app.agents.tools import web_search as ws
+from app.agents.tools.base import ToolContext, TurnEntries
 from app.agents.tools.write import HELD
 
-from .conftest import Clock, FakeSearchClient, FakeStore
+from .conftest import FakeSearchClient, FakeStore
 
 pytestmark = pytest.mark.unit
 
 TOOL = next(t for t in AGENT_TOOLS["physical"] if t.name == "web_search")
 
 
-def _service(client=None, store=None, clock=None):
-    return WebSearch(client or FakeSearchClient(), store or FakeStore(), clock or Clock())
+def _service(client=None, store=None):
+    return WebSearch(client or FakeSearchClient(), store or FakeStore())
 
 
 async def test_result_sets_untrusted_and_records_sources(ctx):
@@ -43,34 +44,37 @@ async def test_client_called_with_basic_depth_and_five_results(ctx):
     assert client.calls == [("q", {"search_depth": "basic", "max_results": 5, "timeout": 5.0})]
 
 
-async def test_cache_hit_makes_no_call_and_uses_no_credit(ctx):
+async def test_a_cache_hit_in_the_same_message_makes_no_call_and_uses_no_credit():
     client, store = FakeSearchClient(), FakeStore()
-    service = _service(client, store)
-    ctx.search = service
-    await TOOL.run({"query": "Protein in DAL "}, ctx)
-    second = ctx.__class__(mode="guest", trace_id="t2", search_keys=["k"], search=service)
-    out = await TOOL.run({"query": "protein   in dal"}, second)  # same after normalising
+    service, turn = _service(client, store), TurnEntries()
+    first = ToolContext(mode="guest", trace_id="t", search_keys=["k"], search=service,
+                        turn=turn)
+    await TOOL.run({"query": "Protein in DAL "}, first)
+    other_coach = ToolContext(mode="guest", trace_id="t", search_keys=["k"], search=service,
+                              turn=turn)
+    out = await TOOL.run({"query": "protein   in dal"}, other_coach)  # same, normalised
     assert len(client.calls) == 1
     assert store.used == 1 and store.reserved == 0
-    assert out["status"] == "ok" and second.untrusted is True
+    assert out["status"] == "ok" and other_coach.untrusted is True
 
 
-async def test_cache_expires_after_an_hour(ctx):
-    client, clock = FakeSearchClient(), Clock()
-    service = _service(client, clock=clock)
-    ctx.search = service
-    await TOOL.run({"query": "q"}, ctx)
-    clock.now += ws.CACHE_TTL_SECONDS + 1
-    later = ctx.__class__(mode="guest", trace_id="t2", search_keys=["k"], search=service)
-    await TOOL.run({"query": "q"}, later)
+async def test_the_next_message_searches_again():
+    """R24: per request, not an hour; no time decides when an answer is stale."""
+    client = FakeSearchClient()
+    service = _service(client)
+    for trace in ("t1", "t2"):
+        await TOOL.run({"query": "q"}, ToolContext(mode="guest", trace_id=trace,
+                                                   search_keys=["k"], search=service,
+                                                   turn=TurnEntries()))
     assert len(client.calls) == 2
 
 
-async def test_timeout_returns_unavailable_and_counts_the_credit(ctx, monkeypatch):
-    monkeypatch.setattr(ws, "TIMEOUT_SECONDS", 0.05)
+async def test_timeout_returns_unavailable_and_counts_the_credit(ctx):
     store = FakeStore()
-    ctx.search = _service(FakeSearchClient(delay=1.0), store)
+    client = FakeSearchClient(error=TimeoutError(ws.TIMEOUT_SECONDS))  # as the SDK raises it
+    ctx.search = _service(client, store)
     out = await TOOL.run({"query": "q"}, ctx)
+    assert client.calls[0][1]["timeout"] == ws.TIMEOUT_SECONDS  # the SDK's own limit
     assert out == {"status": "search_unavailable"}
     assert store.used == 1 and store.reserved == 0
     assert ctx.untrusted is False
@@ -139,7 +143,7 @@ class _RawClient:
 )
 async def test_unexpected_response_shape_is_unavailable_not_a_crash(ctx, raw):
     store = FakeStore()
-    ctx.search = WebSearch(_RawClient(raw), store, Clock())
+    ctx.search = WebSearch(_RawClient(raw), store)
     assert await TOOL.run({"query": "q"}, ctx) == {"status": "search_unavailable"}
     assert store.used == 1  # the call happened, so the credit counts
     assert ctx.untrusted is False
@@ -156,7 +160,7 @@ async def test_unexpected_response_shape_is_unavailable_not_a_crash(ctx, raw):
 )
 async def test_malformed_items_are_skipped(ctx, item, kept):
     good = {"title": "good", "url": "https://good.org", "content": "fine"}
-    ctx.search = WebSearch(_RawClient({"results": [item, good]}), FakeStore(), Clock())
+    ctx.search = WebSearch(_RawClient({"results": [item, good]}), FakeStore())
     out = await TOOL.run({"query": "q"}, ctx)
     titles = [r["title"] for r in out["results"]]
     assert titles[-1] == "good"

@@ -428,7 +428,7 @@ async def _held(store, me, kind="meal", args=None, trace="t-held") -> str:
 
 
 def _ago(**delta) -> str:
-    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()  # clock: test_data_time
 
 
 async def test_a_held_entry_waits_with_no_time_limit_and_keeps_when_it_was_said(
@@ -438,6 +438,7 @@ async def test_a_held_entry_waits_with_no_time_limit_and_keeps_when_it_was_said(
     [(expires, said)] = await sql(async_engine, "SELECT expires_at, created_at "
                                   "FROM pending_writes")
     assert expires is None
+    # clock: test_data_time
     await sql(async_engine, "UPDATE pending_writes SET created_at = now() - interval '3 days'")
     await Jobs(async_engine, None).run_once()
     assert (await _confirm(app, me, write_id)).status_code == 200
@@ -501,7 +502,7 @@ async def test_a_time_the_person_gave_is_logged_at_it(store, async_engine, lunch
                                           timezone="Asia/Kolkata")))
     await _settled()
     india = zone("Asia/Kolkata")  # 7 am the day before, in their zone
-    day = lunchtime.astimezone(india).date() - timedelta(days=1)
+    day = lunchtime.astimezone(india).date() - timedelta(days=1)  # clock: test_data_time
     seven = datetime.combine(day, time(7), tzinfo=india).astimezone(UTC)
     [[write]] = [d["writes"] for n, d in events if n == "committed"]
     assert _line(write, india) == "Logged: Glute bridge: 3 x 12"
@@ -523,7 +524,7 @@ async def test_no_time_given_waits_on_the_card_with_the_usual_time(store, async_
     app = _writes_app(store, async_engine, models)
     events = _events(await _post(app, me, _payload("log yesterday's lunch: dal")))
     await _settled()
-    one_pm = (lunchtime - timedelta(days=1)).replace(hour=13, minute=0)
+    one_pm = (lunchtime - timedelta(days=1)).replace(hour=13, minute=0)  # clock: test_data_time
     [pending] = [d for n, d in events if n == "pending_write"]
     assert pending["time_guessed"] is True and datetime.fromisoformat(pending["at"]) == one_pm
     assert "committed" not in _names(events) and models.fakes["summary"].calls == []
@@ -547,7 +548,7 @@ async def test_the_time_the_person_picks_is_logged(store, async_engine, lunchtim
     events = _events(await _post(app, me, _payload("log yesterday's dinner: dal")))
     await _settled()
     [pending] = [d for n, d in events if n == "pending_write"]
-    picked = (lunchtime - timedelta(days=1)).replace(hour=21, minute=15)
+    picked = (lunchtime - timedelta(days=1)).replace(hour=21, minute=15)  # clock: test_data_time
     response = await _confirm(app, me, pending["write_id"], {"at": picked.isoformat()})
     [write] = response.json()["writes"]
     assert datetime.fromisoformat(write["at"]) == picked
@@ -624,6 +625,7 @@ async def test_the_confirmed_date_time_and_meal_are_logged(store, async_engine):
     me = await account(store, async_engine)
     app = _writes_app(store, async_engine, Models())
     write_id = await _held(store, me)
+    # clock: test_data_time
     at = (datetime.now(UTC) - timedelta(days=2)).replace(hour=8, minute=15, microsecond=0)
     response = await _confirm(app, me, write_id, {"at": at.isoformat(), "meal": "breakfast",
                                                   "timezone": "America/New_York"})

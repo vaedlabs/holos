@@ -74,7 +74,7 @@ def small_app() -> FastAPI:
     @app.get("/slow/{n}")
     async def slow(n: int):
         app_log.info("before %d", n)
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # clock: test_slow_peer
         app_log.info("after %d", n)
         return {"n": n}
 

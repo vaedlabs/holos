@@ -30,7 +30,6 @@ from app.agents.schemas import (
 )
 from app.contracts import generate
 from app.observability.tracer import Trace
-from app.orchestration import composer as composer_module
 from app.orchestration.composer import (
     TRACE_VIEW_MAX,
     Composer,
@@ -312,6 +311,7 @@ async def test_concurrent_sections_never_interleave_and_seq_follows_order():
 
     class Slow(Recorder):
         async def emit(self, events, final):
+            # clock: test_slow_peer
             await asyncio.sleep(0.01)  # a slow database: the other coach waits
             await sink.emit(events, final)
 
@@ -357,35 +357,19 @@ async def test_a_section_shows_follow_up_notes_caveats_and_warnings_in_order():
     assert sink.events[1][2]["display"] == "Plank: 3 x 30 s"
 
 
-async def test_still_working_after_eight_quiet_seconds(monkeypatch):
-    monkeypatch.setattr(composer_module, "STILL_WORKING_S", 0.05)
+async def test_a_model_calls_retry_or_fallback_tells_the_person_it_is_still_working():
+    """E097 #4: the step comes from the retry itself, not a timer; the kind of call is
+    Holos's own and stays off the event."""
     sink = Recorder()
     c = Composer("t", "guest", sink)
+    trace = Trace("t")
+    trace.listener = c.on_trace_step
     await c.accepted(1)
-    watcher = asyncio.create_task(c.still_working())
-    await asyncio.sleep(0.08)
-    assert [e[2].get("name") for e in sink.events] == [None, "still_working"]
-    await c.step("composing")  # an event resets the wait
-    await asyncio.sleep(0.03)
-    assert len(sink.events) == 3
-    await c.error("busy")
-    await asyncio.wait_for(watcher, 1)  # it stops at the end
-
-
-async def test_a_still_working_that_loses_its_race_to_the_end_is_dropped(monkeypatch):
-    """CI, break suite seed 79: it saw the stream open, then the answer ended while it
-    waited for the lock; its step raised StreamEnded, and the worker's cleanup with it."""
-    monkeypatch.setattr(composer_module, "STILL_WORKING_S", 0)
-    sink = Recorder()
-    c = Composer("t", "guest", sink)
-    await c.accepted(1)
-    async with c._lock:  # both wait for it: the end first, then the still_working
-        ending = asyncio.create_task(c.error("busy"))
-        await asyncio.sleep(0)
-        watcher = asyncio.create_task(c.still_working())
-        await asyncio.sleep(0)
-    await asyncio.wait_for(asyncio.gather(ending, watcher), 1)  # no StreamEnded
-    assert [e[1] for e in sink.events] == ["accepted", "error"]
+    trace.step("still_working", outcome="retry", detail="physical")
+    await c.step("composing")  # the queued step goes out first
+    assert [(e[1], e[2].get("name"), e[2].get("detail")) for e in sink.events] == [
+        ("accepted", None, None), ("step", "still_working", None),
+        ("step", "composing", None)]
 
 
 # --- Writes, helplines ---

@@ -57,7 +57,7 @@ async def main() -> None:
     load_dotenv(".env")
     specs, plays = templates()
     people = personas()
-    provider = OpenAIProvider(os.environ["OPENAI_API_KEY"],
+    provider = OpenAIProvider(os.environ["OPENAI_API_KEY"],  # clock: test_hang_guard
                               http_client=httpx.AsyncClient(timeout=90))
     options = GenerateOptions(model=WRITER_MODEL, max_output_tokens=3000, timeout_s=90)
     jobs = [(pid, name) for pid, names in plays.items() for name in names]

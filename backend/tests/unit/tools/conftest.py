@@ -16,11 +16,13 @@ class FakeSearchClient:
             {"title": "Not a link", "url": "ftp://example.org/x", "content": "dropped"},
         ]
         self.delay, self.error, self.calls = delay, error, []
+        self.started = asyncio.Event()  # a search began: tests wait for this, not a while
 
     async def search(self, query, **kwargs):
         self.calls.append((query, kwargs))
+        self.started.set()
         if self.delay:
-            await asyncio.sleep(self.delay)
+            await asyncio.sleep(self.delay)  # clock: test_slow_peer
         if self.error:
             raise self.error
         return {"results": self.results}
@@ -45,14 +47,6 @@ class FakeStore:
         self.reserved -= reservation[1]
         self.used += credits
         self.settled.append(credits)
-
-
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
 
 
 @pytest.fixture

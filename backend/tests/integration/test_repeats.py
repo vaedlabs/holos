@@ -78,7 +78,7 @@ def _pending(events) -> list[dict]:
 async def test_the_same_lunch_twice_waits_with_the_earlier_entry_named(store, async_engine,
                                                                        lunchtime):
     me = await account(store, async_engine)
-    earlier = lunchtime - timedelta(hours=1)
+    earlier = lunchtime - timedelta(hours=1)  # clock: test_data_time
     log_id = await _logged(async_engine, me.user_id, "meal", LUNCH, earlier)
     _, models, events = await _turn(
         store, async_engine, me, "nutrition",
@@ -108,6 +108,7 @@ async def test_the_coach_cant_call_a_repeat_no_duplicate_or_point_to_a_missing_c
     """D064 (Part E #73): "so there's no duplicate" over a Possible repeat card; "Use
     Replace on the card below" in a turn that logged nothing."""
     me = await account(store, async_engine)
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "meal", LUNCH, lunchtime - timedelta(hours=1))
     _, _, events = await _turn(
         store, async_engine, me, "nutrition", [("log_meal", LUNCH)],
@@ -149,8 +150,10 @@ SNACK = {"meal": "snack", "foods": [DAL]}
 
 
 @pytest.mark.parametrize("earlier, args, new", [
-    (timedelta(days=1), LUNCH, LUNCH),  # yesterday's lunch
+    (timedelta(days=1), LUNCH, LUNCH),  # yesterday's lunch; clock: test_data_time
+    # clock: test_data_time
     (timedelta(hours=4), {"meal": "breakfast", "foods": [DAL]}, LUNCH),  # another meal
+    # clock: test_data_time
     (timedelta(hours=1), {"meal": "snack", "foods": [RICE]}, SNACK),  # a snack, no food in common
 ], ids=["another-day", "another-meal", "another-snack"])
 async def test_a_meal_that_isnt_a_repeat_saves(store, async_engine, lunchtime, earlier, args,
@@ -167,6 +170,7 @@ async def test_a_second_lunch_with_another_food_waits(store, async_engine, lunch
     """D065 (a): "it was poha, not upma" saved a second breakfast; a second main meal that
     day now waits on the repeat card, to replace the first (owner, 30 Nov 2026)."""
     me = await account(store, async_engine)
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "meal", {"meal": "lunch", "foods": [RICE]},
                   lunchtime - timedelta(hours=1))
     _, _, events = await _turn(store, async_engine, me, "nutrition",
@@ -180,6 +184,7 @@ async def test_a_second_lunch_with_another_food_waits(store, async_engine, lunch
 async def test_a_workout_repeats_only_within_2_hours(store, async_engine, lunchtime, hours,
                                                     held):
     me = await account(store, async_engine)
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "workout", BRIDGES, lunchtime - timedelta(hours=hours))
     _, _, events = await _turn(store, async_engine, me, "physical",
                                [("log_workout", BRIDGES)], _ack())
@@ -189,7 +194,7 @@ async def test_a_workout_repeats_only_within_2_hours(store, async_engine, luncht
 
 async def test_another_exercise_or_activity_isnt_a_repeat(store, async_engine, lunchtime):
     me = await account(store, async_engine)
-    hour_ago = lunchtime - timedelta(hours=1)
+    hour_ago = lunchtime - timedelta(hours=1)  # clock: test_data_time
     await _logged(async_engine, me.user_id, "workout", BRIDGES, hour_ago)
     archery = {"catalogue_id": "other_activity", "activity": "Archery", "sets": None,
                "reps": None, "duration_s": 3600, "note": ""}
@@ -212,6 +217,7 @@ async def test_someone_elses_entry_is_never_a_repeat(store, async_engine, luncht
 async def test_a_practice_repeats_too(store, async_engine, lunchtime):
     me = await account(store, async_engine)
     meditation = {"catalogue_id": "box_breathing", "duration_min": 10, "note": ""}
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "practice", meditation, lunchtime - timedelta(hours=1))
     _, _, events = await _turn(store, async_engine, me, "mental",
                                [("log_practice", meditation)], _mental(),
@@ -223,8 +229,10 @@ async def test_a_practice_repeats_too(store, async_engine, lunchtime):
 async def test_two_repeats_in_one_message_both_wait(store, async_engine, lunchtime):
     """One card on the screen (the app groups an answer's repeats); two entries here."""
     me = await account(store, async_engine)
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "meal", LUNCH, lunchtime - timedelta(hours=1))
     snack = {"meal": "snack", "foods": [RICE]}
+    # clock: test_data_time
     await _logged(async_engine, me.user_id, "meal", snack, lunchtime - timedelta(hours=2))
     _, _, events = await _turn(store, async_engine, me, "nutrition",
                                [("log_meal", LUNCH), ("log_meal", snack)], _lunch(),
@@ -258,7 +266,7 @@ async def test_one_activity_logged_twice_in_one_turn_waits_once(store, async_eng
 
 async def _repeat(store, async_engine, lunchtime):
     me = await account(store, async_engine)
-    old_id = await _logged(async_engine, me.user_id, "workout", BRIDGES,
+    old_id = await _logged(async_engine, me.user_id, "workout", BRIDGES,  # clock: test_data_time
                            lunchtime - timedelta(hours=1))
     app, _, events = await _turn(store, async_engine, me, "physical",
                                  [("log_workout", BRIDGES)], _ack())
@@ -294,7 +302,7 @@ async def test_replace_keeps_the_earlier_time_over_a_guessed_one(store, async_en
     """D064: a correction moved breakfast from 9:34 to 8:00, the slot's usual time; the
     card has no time to pick, so it sends the guessed one (Part E #73)."""
     me = await account(store, async_engine)
-    day = lunchtime - timedelta(days=1)
+    day = lunchtime - timedelta(days=1)  # clock: test_data_time
     earlier = day.replace(hour=12, minute=34)
     await _logged(async_engine, me.user_id, "meal", LUNCH, earlier)
     when = {"day": "yesterday", "time": given and given[0], "ampm": given and given[1],
@@ -347,7 +355,7 @@ def _guest_log(args, at, log_id="g1") -> dict:
 async def test_a_guest_repeat_of_an_entry_the_browser_sent_waits(store, async_engine,
                                                                  lunchtime):
     me = await guest(store)
-    sent = [_guest_log(BRIDGES_AS_SENT, lunchtime - timedelta(hours=1)),
+    sent = [_guest_log(BRIDGES_AS_SENT, lunchtime - timedelta(hours=1)),  # clock: test_data_time
             {"entry": {"kind": "nope"}, "at": "yesterday"}]  # unreadable: skipped
     _, _, events = await _turn(store, async_engine, me, "physical",
                                [("log_workout", BRIDGES)], _ack(), guest_logs=sent)
@@ -359,7 +367,7 @@ async def test_a_guest_repeat_of_an_entry_the_browser_sent_waits(store, async_en
 
 async def test_a_guest_entry_outside_the_window_saves(store, async_engine, lunchtime):
     me = await guest(store)
-    sent = [_guest_log(BRIDGES_AS_SENT, lunchtime - timedelta(hours=5))]
+    sent = [_guest_log(BRIDGES_AS_SENT, lunchtime - timedelta(hours=5))]  # clock: test_data_time
     _, _, events = await _turn(store, async_engine, me, "physical",
                                [("log_workout", BRIDGES)], _ack(), guest_logs=sent)
     assert "committed" in _names(events) and _pending(events) == []

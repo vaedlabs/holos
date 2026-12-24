@@ -31,6 +31,8 @@ from app.routers import auth, session
 from app.routers.crud import preferences
 from app.routers.errors import ApiError, api_error_handler
 
+from .locks import held_after
+
 PASS = "1x0000000000000000000000000000000AA"
 FAIL = "2x0000000000000000000000000000000AA"
 SPENT = "3x0000000000000000000000000000000AA"
@@ -549,7 +551,7 @@ async def test_a_guest_session_cannot_use_account_pages(world):
 
 async def invite(world, expires_in=limits.INVITE_TTL) -> str:
     token, _ = await create_invite("test", world.db_sessions)
-    if expires_in != limits.INVITE_TTL:
+    if expires_in != limits.INVITE_TTL:  # clock: test_scaled_limit
         await sql(world, "UPDATE invites SET expires_at = now() + :t", t=expires_in)
     return token
 
@@ -582,7 +584,7 @@ async def test_an_invite_creates_the_account_once(world):
 
 
 async def test_an_expired_invite_is_410(world):
-    token = await invite(world, expires_in=timedelta(seconds=-1))
+    token = await invite(world, expires_in=timedelta(seconds=-1))  # clock: test_data_time
     async with world.client() as client:
         response = await accept(client, token)
     assert response.status_code == 410
@@ -641,6 +643,7 @@ async def test_create_invite_stores_only_the_hash(world):
     rows = await sql(world, "SELECT token_hash, created_by, expires_at FROM invites")
     assert rows[0][0] == hashlib.sha256(token.encode()).hexdigest() != token
     assert rows[0][1] == "cli"
+    # clock: test_data_time
     assert abs(rows[0][2] - (datetime.now(UTC) + limits.INVITE_TTL)) < timedelta(minutes=1)
     assert len(token) >= 43  # 256 bits
 
@@ -669,7 +672,7 @@ async def test_new_session_counter_key_is_per_ip_key(world):
     async with world.client() as client:
         await start(client)
     key = ip_new_sessions_key(ip_key("203.0.113.7", world.cfg["settings"]))
-    assert await world.store.peek_rate(key, timedelta(hours=1)) == 1
+    assert await world.store.peek_rate(key, timedelta(hours=1)) == 1  # clock: test_data_time
 
 
 # --- Found by planting bugs (P4.2) ---
@@ -710,7 +713,7 @@ async def test_password_hashing_does_not_block_the_event_loop(world):
     async def ticker():
         while not stop.is_set():
             ticks.append(time.perf_counter())
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.01)  # clock: test_ticker
 
     task = asyncio.create_task(ticker())
     async with world.client() as client:
@@ -732,20 +735,19 @@ async def test_an_old_mixed_case_account_blocks_the_same_email(world):
     assert len(await sql(world, "SELECT 1 FROM users")) == 1
 
 
-async def test_accept_waits_for_a_competing_acceptor_and_then_sees_the_invite_used(world):
-    """Deterministic version of the race: another acceptor holds the invite row (as
-    its transaction would), marks it used and commits. Without SELECT ... FOR UPDATE
-    the accept would read the invite as unused and create a second account."""
+async def test_accept_holds_the_invite_from_its_read_so_a_second_cannot_use_it(world):
+    """The race, without waiting on it: just after the accept reads the invite, another
+    connection asks for the row with NOWAIT and finds it held. Without SELECT ... FOR
+    UPDATE it gets the row: two accepts at once would both read the invite as unused and
+    make two accounts. A lock wait has no event, so the test asks (locks.py)."""
     token = await invite(world)
-    async with world.engine.connect() as rival:
-        tx = await rival.begin()
-        await rival.execute(text("SELECT id FROM invites FOR UPDATE"))
+    with held_after(world.engine, lambda sql, _: "FROM invites" in sql,
+                    "SELECT id FROM invites FOR UPDATE NOWAIT", {}) as answers:
         async with world.client() as client:
-            pending = asyncio.create_task(accept(client, token))
-            await asyncio.sleep(1.0)  # the accept has hashed its password and now waits
-            assert not pending.done()
-            await rival.execute(text("UPDATE invites SET used_at = now()"))
-            await tx.commit()
-            response = await pending
-    assert response.status_code == 410
-    assert await sql(world, "SELECT 1 FROM users") == []
+            response = await accept(client, token)
+    assert answers == ["held"]  # asked at its next statement, before it marks the invite used
+    assert response.status_code == 200
+    async with world.client() as client:
+        again = await accept(client, token, email="second@example.com")
+    assert again.status_code == 410
+    assert len(await sql(world, "SELECT 1 FROM users")) == 1

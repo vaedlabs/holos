@@ -52,7 +52,7 @@ def _rp(script, *, streams=False, breakers=None, scheduler=None):
     rp = ResilientProvider(
         Route(fake, GenerateOptions(model="m", max_output_tokens=100)), None,
         breakers or Breakers(), scheduler=scheduler or FairScheduler(SLOTS, global_slots=24),
-        jitter=lambda: 0.0, stall_first_s=0.2, stall_gap_s=0.1)
+        stall_first_s=0.2, stall_gap_s=0.1)
     return rp, fake
 
 
@@ -76,7 +76,7 @@ class _LateScheduler(FairScheduler):
     """Grants the slot only after the deadline has passed."""
 
     async def acquire(self, provider, principal, start_by=None):
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(0.35)  # clock: test_slow_peer
         self._take(provider, principal)
 
 
@@ -90,11 +90,11 @@ def _open_breakers() -> Breakers:
     breakers = Breakers()
     for _ in range(5):
         breakers["openai"].record_failure()
+    assert breakers["openai"].allow()  # another request's trial is running
     return breakers
 
 
-# Built per test: breakers and schedulers keep state (an open breaker half-opens
-# after 30 s)
+# Built per test: breakers and schedulers keep state
 CASES = {
     "rate_limited": lambda: dict(script=[RateLimited("429"), OK]),
     "unavailable": lambda: dict(script=[ProviderUnavailable("503"), OK]),
@@ -109,28 +109,34 @@ CASES = {
     "circuit_open": lambda: dict(script=[OK], breakers=_open_breakers()),
     "no_time_left": lambda: dict(script=[OK], left=0.3, scheduler=_LateScheduler(SLOTS,
                                                                          global_slots=24)),
-    "no_first_output": lambda: dict(script=[Stream((), OK, silent=5), OK], streams=True),
+    "no_headers": lambda: dict(script=[Stream((), OK, silent=5), OK], streams=True),
     "output_stopped": lambda: dict(script=[Stream((0.02, 5.0), OK), OK], streams=True),
     "deadline_waiting": lambda: dict(script=[Slow(5, OK)], left=0.4),
-    "deadline_writing": lambda: dict(script=[Stream((0.05,) * 40, OK)], left=0.4, streams=True),
     "cancelled": lambda: dict(script=[Slow(1, OK), OK], speed=BACKUP),
 }
 
 
 def test_every_cause_is_tested_here():
-    # wrong_language is the router's: tests/unit/test_router.py
-    assert set(CASES) | {"wrong_language"} == CAUSES
+    # wrong_language is the router's: tests/unit/test_router.py; the other two are only in
+    # traces stored before R24 (no deadline cuts a call once it answers, E097 #6)
+    assert set(CASES) | {"wrong_language", "no_first_output", "deadline_writing"} == CAUSES
 
 
 def test_a_cause_must_be_on_the_list():
     with pytest.raises(ValueError):
         ProviderUnavailable("x", cause="network_glitch")
     defaults = {RateLimited: "rate_limited", ProviderUnavailable: "unavailable",
-                ProviderTimeout: "provider_timeout", ProviderStalled: "no_first_output",
+                ProviderTimeout: "provider_timeout", ProviderStalled: "no_headers",
                 BadRequest: "bad_request", NoCapacity: "queue_full", OverBudget: "over_budget",
                 MalformedOutput: "malformed", AccountFailure: "account"}
     assert {cls: cls("x").cause for cls in defaults} == defaults
     assert cause_of(KeyError()) == "bug" and cause_of(asyncio.CancelledError()) == "cancelled"
+
+
+def test_causes_from_before_r24_are_still_read():
+    """Stored traces name them; no call raises them now (E097 #6)."""
+    for cause in ("no_first_output", "deadline_writing"):
+        assert cause in CAUSES and ProviderTimeout("x", cause=cause).cause == cause
 
 
 @pytest.mark.parametrize("cause", sorted(CASES))
@@ -163,17 +169,20 @@ async def test_timings_and_request_ids():
     assert a.queued_ms < 50 and a.sent_ms is not None and a.opened_ms is not None
     assert 40 <= a.first_output_ms - a.sent_ms < 200 and a.ended_ms >= a.first_output_ms
     assert (a.tokens_in, a.tokens_out) == (100, 50)
-    # A call that never wrote still has the request ID from its headers
-    stalled = (await _run(**CASES["no_first_output"]())).attempts[0]
-    assert stalled.request_id == "req_1" and stalled.first_output_ms is None
-    assert stalled.opened_ms is not None
+    # A call that answered but never wrote still has the request ID from its headers
+    stalled = (await _run([Stream((5.0,), OK), OK], streams=True)).attempts[0]
+    assert (stalled.outcome, stalled.request_id) == ("output_stopped", "req_1")
+    assert stalled.first_output_ms is None and stalled.opened_ms is not None
+    # One that never answered has neither
+    silent = (await _run(**CASES["no_headers"]())).attempts[0]
+    assert silent.request_id is None and silent.opened_ms is None
 
 
 async def test_a_failure_is_logged_with_the_trace_and_request_ids(caplog):
     with caplog.at_level(logging.WARNING, logger="app.observability.tracer"):
-        await _run(**CASES["no_first_output"]())
+        await _run(**CASES["output_stopped"]())
     line = caplog.records[0].getMessage()
-    assert "trace=t-1" in line and "cause=no_first_output" in line
+    assert "trace=t-1" in line and "cause=output_stopped" in line
     assert "request_id=req_1" in line and caplog.records[0].levelno == logging.WARNING
 
 
@@ -221,6 +230,17 @@ async def test_an_error_names_its_request_id_without_headers():
 async def test_time_waiting_for_a_slot_is_recorded():
     one = FairScheduler({"openai": 1, "second": 1, "tavily": 1}, global_slots=1)
     one._take("openai", "someone")
-    asyncio.get_running_loop().call_later(0.1, one.release, "openai", "someone")
-    trace = await _run([OK], scheduler=one, left=60.0)  # room for the predicted wait
-    assert trace.attempts[0].outcome == "ok" and 80 <= trace.attempts[0].queued_ms < 300
+    now = [0.0]
+    trace = Trace("t-1", clock=lambda: now[0])
+
+    def free_after_a_while():  # runs once the call waits in the queue
+        assert one._waiting
+        now[0] += 0.1  # clock: test_fake_clock
+        one.release("openai", "someone")
+
+    asyncio.get_running_loop().call_soon(free_after_a_while)
+    rp, _ = _rp([OK], scheduler=one)
+    plan = CallPlan(deadline=time.monotonic() + 60, speed=SPEED, principal="p",
+                    kind="mental", trace=trace)  # room for the predicted wait
+    await rp.generate(MSG, plan=plan)
+    assert trace.attempts[0].outcome == "ok" and trace.attempts[0].queued_ms == 100

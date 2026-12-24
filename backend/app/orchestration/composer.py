@@ -18,7 +18,7 @@ interleave and `seq` follows the order sent.
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, cast
@@ -54,7 +54,6 @@ from app.orchestration.staging import confirm_attributes, warning_text
 
 log = logging.getLogger(__name__)
 
-STILL_WORKING_S = 8  # Part E #35
 TRACE_VIEW_MAX = 32 * 1024
 TURN_CHARS = 2000  # HistoryTurn.content
 WARNING_CHARS = 400
@@ -112,10 +111,8 @@ class Composer:
     trace_id: str
     mode: Literal["guest", "account"]
     sink: Sink
-    clock: Callable[[], float] = field(default=lambda: asyncio.get_running_loop().time())
     _seq: int = 0
     _ended: bool = False
-    _last_sent: float | None = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Progress the trace reported, waiting to go out ahead of whatever is sent next
     _queued: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
@@ -139,8 +136,9 @@ class Composer:
         await self._send([("step", fields)])
 
     def on_trace_step(self, step: Step) -> None:
-        """Trace listener: tool calls, the gate and retries become `step` events."""
-        if step.name not in ("tool_call", "gate", "retry") or self._ended:
+        """Trace listener: tool calls, the gate, retries and a model call's retry or
+        fallback (`still_working`, E097 #4) become `step` events."""
+        if step.name not in ("tool_call", "gate", "retry", "still_working") or self._ended:
             return
         agent = step.agent if step.agent in AGENTS else None
         detail: str | None
@@ -149,6 +147,8 @@ class Composer:
             detail = step.detail + ("" if status in ("ok", "staged") else f" {status}")
         elif step.name == "gate":
             detail = None if step.outcome == "allow" else step.outcome
+        elif step.name == "still_working":
+            detail = None  # the kind of call is ours, not the person's
         else:
             detail = step.detail or None
         fields: dict[str, Any] = {"name": step.name}
@@ -162,21 +162,6 @@ class Composer:
         self._queued.append(("step", fields))
         if self._flush is None or self._flush.done():
             self._flush = asyncio.get_running_loop().create_task(self._send([]))
-
-    async def still_working(self) -> None:
-        """Run alongside the request: `still_working` after 8 s without an event."""
-        while not self._ended:
-            last = self._last_sent if self._last_sent is not None else self.clock()
-            wait = last + STILL_WORKING_S - self.clock()
-            if wait > 0:
-                await asyncio.sleep(wait)
-                continue
-            try:
-                await self.step("still_working")
-            except StreamEnded:
-                # The answer ended while this waited for the lock: progress after the end
-                # is dropped, like a late flush (found in CI, break suite seed 79)
-                return
 
     # --- Content ---
 
@@ -326,7 +311,6 @@ class Composer:
                                                      if k not in ("seq", "trace_id")}}
                             for _, name, data in batch if name in SHOWN]
             self._seq += len(batch)
-            self._last_sent = self.clock()
             self._ended = final
 
 
@@ -373,6 +357,7 @@ def trace_view(trace: Trace, route: TurnKind | Literal["crisis"],
                      retries=sum(s.name == "retry" for s in trace.steps),
                      sources=sources, usage=usage)
     for name in ("tools", "steps", "decisions"):
+        # ends: a count: the fields to drop
         while len(view.model_dump_json()) > TRACE_VIEW_MAX and getattr(view, name):
             kept = getattr(view, name)
             view = view.model_copy(update={name: kept[:len(kept) // 2]})

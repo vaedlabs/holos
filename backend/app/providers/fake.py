@@ -29,9 +29,10 @@ class Slow:
 
 @dataclass(frozen=True)
 class Stream:
-    """A streamed step: for each gap, sleep it, then report one event; then the step
-    happens. `silent` sleeps before the first event and reports nothing. output=False:
-    the events only say the stream is alive (no reply text)."""
+    """A streamed step: `silent` sleeps before the response headers (reported to `opened`
+    after it, with the provider's request_id); then for each gap, sleep it and report one
+    event; then the step happens. output=False: the events only say the stream is alive
+    (no reply text)."""
 
     gaps: tuple[float, ...]
     step: "Step"
@@ -39,9 +40,21 @@ class Stream:
     output: bool = True
 
 
-# A script step: a result, an exception to raise, a function of the call, a slow step
-# or a streamed one
-Step = LLMResult | Exception | Callable[["FakeCall"], LLMResult] | Slow | Stream
+@dataclass(frozen=True)
+class Held:
+    """A step that waits until the test sets `go` (a call that hangs until let go). It
+    sets `started` as it begins and `ended` as its wait ends, let go or cancelled, so a
+    test waits for those and not for a while."""
+
+    step: "Step"
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    go: asyncio.Event = field(default_factory=asyncio.Event)
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+# A script step: a result, an exception to raise, a function of the call, a slow, streamed
+# or held step
+Step = LLMResult | Exception | Callable[["FakeCall"], LLMResult] | Slow | Stream | Held
 
 
 @dataclass(frozen=True)
@@ -79,23 +92,36 @@ class FakeProvider:
         call = FakeCall(list(messages), options, system, tools, schema)
         if self.respond is None:
             self.calls.append(call)
-        if opened is not None and self.request_id is not None:
-            opened(self.request_id)
-        if self.delay_s:
-            await asyncio.sleep(self.delay_s)
+
+        def headers() -> None:
+            if opened is not None and self.request_id is not None:
+                opened(self.request_id)
+
         if self.respond is not None:
             step = self.respond(call)
         elif not self.script:
             raise AssertionError(f"FakeProvider {self.name!r} has no scripted step left")
         else:
             step = self.script.pop(0)
-        while isinstance(step, Slow | Stream):
-            if isinstance(step, Slow):
-                await asyncio.sleep(step.seconds)
+        if not isinstance(step, Stream):
+            headers()
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)  # clock: fake_delays
+        # ends: a count: the steps nest a finite depth
+        while isinstance(step, Slow | Stream | Held):
+            if isinstance(step, Held):
+                step.started.set()
+                try:
+                    await step.go.wait()
+                finally:
+                    step.ended.set()
+            elif isinstance(step, Slow):
+                await asyncio.sleep(step.seconds)  # clock: fake_delays
             else:
-                await asyncio.sleep(step.silent)
+                await asyncio.sleep(step.silent)  # clock: fake_delays
+                headers()
                 for gap in step.gaps:
-                    await asyncio.sleep(gap)
+                    await asyncio.sleep(gap)  # clock: fake_delays
                     if progress is not None:
                         progress(step.output)
             step = step.step

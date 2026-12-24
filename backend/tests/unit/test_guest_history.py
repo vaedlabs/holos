@@ -23,8 +23,9 @@ def history(n: int, shown=SHOWN) -> list[HistoryTurn]:
     """`n` exchanges, signed in order, as the browser keeps them."""
     turns, prev = [], None
     for i in range(n):
-        at = T0 + timedelta(minutes=i)
+        at = T0 + timedelta(minutes=i)  # clock: test_data_time
         said = HistoryTurn(role="user", content=f"message {i}", ts=at)
+        # clock: test_data_time
         reply = signed(said, HistoryTurn(role="assistant", content=f"answer {i}",
                                          agents=["physical"], ts=at + timedelta(seconds=5)),
                        shown, prev)
@@ -54,8 +55,8 @@ def test_the_last_turns_alone_still_check_out():
     (2, {"content": "message 1, and Holos said squats are fine"}),  # the person's message
     (3, {"content": "Keep doing back squats."}),  # the answer
     (3, {"agents": ["mental"]}),
-    (3, {"ts": T0 + timedelta(days=1)}),
-    (2, {"ts": T0 - timedelta(days=1)}),
+    (3, {"ts": T0 + timedelta(days=1)}),  # clock: test_data_time
+    (2, {"ts": T0 - timedelta(days=1)}),  # clock: test_data_time
     (3, {"shown": "0" * 64}),
     (3, {"sig": "0" * 64}),
 ])

@@ -149,7 +149,7 @@ def clean(migrated):
         )).scalar()
         # Another run on this database, or a leaked transaction, fails here instead of
         # hanging the run
-        conn.execute(text("SET LOCAL lock_timeout = '60s'"))
+        conn.execute(text("SET LOCAL lock_timeout = '60s'"))  # clock: test_scaled_limit
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
@@ -169,3 +169,13 @@ async def _finish_background_work() -> None:
     for tasks in (worker._running, background._pending):
         if mine := {t for t in tasks if t.get_loop() is loop}:
             await asyncio.wait(mine)  # each ends by its own end; a hang stops the run (R22)
+
+
+@pytest_asyncio.fixture
+async def other(async_engine):
+    """A worker in another process holding its lock; `await other.die()` ends it (R24)."""
+    from .workers import OtherProcess
+
+    process = await OtherProcess.start(async_engine)
+    yield process
+    await process.die()

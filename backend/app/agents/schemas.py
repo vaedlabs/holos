@@ -88,8 +88,8 @@ LONG_IDS = frozenset({"walking", "brisk_walking", "hiking", "jogging", "running"
                       "rowing_machine", "elliptical", "swimming", "cricket", "baseball",
                       "golf", "climbing", "skiing", "kayaking", "horse_riding",
                       OTHER_ACTIVITY})
-DURATION_MAX_S = 5400
-ENDURANCE_MAX_S = 86400
+DURATION_MAX_S = 5400  # clock: calendar
+ENDURANCE_MAX_S = 86400  # clock: calendar
 DURATION_RULE = ("Seconds. At most 5400 (90 minutes), except walking, hiking, jogging, "
                  "running, cycling, rowing, elliptical, swimming, cricket, baseball, "
                  "golf, climbing, skiing, kayaking, horse riding and other activities, "

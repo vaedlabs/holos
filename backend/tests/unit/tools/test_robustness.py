@@ -11,9 +11,9 @@ import pytest
 
 from app.agents.schemas import StagedWrite
 from app.agents.tools import AGENT_TOOLS, ToolContext, WebSearch
-from app.agents.tools import web_search as ws
+from app.agents.tools.base import TurnEntries
 
-from .conftest import Clock, FakeSearchClient, FakeStore
+from .conftest import FakeSearchClient, FakeStore
 from .test_write_and_read_tools import WRITES
 
 pytestmark = pytest.mark.unit
@@ -24,10 +24,11 @@ SEARCH = TOOLS["web_search"]
 
 async def test_cancelled_search_settles_its_credit():
     store = FakeStore()
+    client = FakeSearchClient(delay=5)
     ctx = ToolContext(mode="guest", trace_id="t", search_keys=["k"],
-                      search=WebSearch(FakeSearchClient(delay=5), store, Clock()))
+                      search=WebSearch(client, store))
     task = asyncio.create_task(SEARCH.run({"query": "q"}, ctx))
-    await asyncio.sleep(0.05)
+    await client.started.wait()
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
@@ -68,7 +69,7 @@ async def test_fuzzed_arguments_never_raise(name):
     outcomes = set()
     for _ in range(300):
         ctx = ToolContext(mode="guest", trace_id="t", search_keys=["k"],
-                          search=WebSearch(FakeSearchClient(), FakeStore(room=10**6), Clock()))
+                          search=WebSearch(FakeSearchClient(), FakeStore(room=10**6)))
         out = await TOOLS[name].run(_mutate(r, VALID[name]), ctx)
         assert isinstance(out, dict)
         json.dumps(out)  # always JSON-safe for the provider
@@ -78,22 +79,6 @@ async def test_fuzzed_arguments_never_raise(name):
     assert "invalid_arguments" in outcomes  # the fuzzer did reach the validation path
 
 
-async def test_cache_is_bounded_and_evicts_oldest(monkeypatch):
-    monkeypatch.setattr(ws, "CACHE_MAX_ENTRIES", 50)
-    client = FakeSearchClient()
-    service = WebSearch(client, FakeStore(room=10**6), Clock())
-    for i in range(80):
-        await SEARCH.run({"query": f"q{i}"}, ToolContext(mode="guest", trace_id="t",
-                                                         search=service, search_keys=["k"]))
-    assert len(service._cache) == 50
-    calls = len(client.calls)
-    await SEARCH.run({"query": "q79"}, ToolContext(mode="guest", trace_id="t", search=service,
-                                                  search_keys=["k"]))
-    await SEARCH.run({"query": "q0"}, ToolContext(mode="guest", trace_id="t", search=service,
-                                                 search_keys=["k"]))
-    assert len(client.calls) == calls + 1  # newest still cached, oldest evicted
-
-
 @pytest.mark.parametrize(
     "variant",
     ["दाल   प्रोटीन", "दाल प्रोटीन​", "ＤＡＬ protein", "DAL PROTEIN"],
@@ -101,10 +86,11 @@ async def test_cache_is_bounded_and_evicts_oldest(monkeypatch):
 async def test_unicode_variants_share_a_cache_entry(variant):
     base = "दाल प्रोटीन" if "प्रोटीन" in variant else "dal protein"
     client = FakeSearchClient()
-    service = WebSearch(client, FakeStore(), Clock())
+    service, turn = WebSearch(client, FakeStore()), TurnEntries()
     for query in (base, variant):
         await SEARCH.run({"query": query}, ToolContext(mode="guest", trace_id="t",
-                                                      search=service, search_keys=["k"]))
+                                                      search=service, search_keys=["k"],
+                                                      turn=turn))
     assert len(client.calls) == 1
 
 
@@ -123,11 +109,11 @@ async def test_concurrent_identical_searches_documented():
     Accepted: at most one extra credit, and the 2-per-request limit still applies."""
     client = FakeSearchClient(delay=0.05)
     store = FakeStore()
-    service = WebSearch(client, store, Clock())
-    ctxs = [ToolContext(mode="guest", trace_id=f"t{i}", search=service, search_keys=["k"])
-            for i in range(2)]
+    service, turn = WebSearch(client, store), TurnEntries()
+    ctxs = [ToolContext(mode="guest", trace_id="t", search=service, search_keys=["k"],
+                        turn=turn) for _ in range(2)]
     await asyncio.gather(*(SEARCH.run({"query": "same"}, c) for c in ctxs))
     assert len(client.calls) == 2 and store.used == 2
-    await SEARCH.run({"query": "same"}, ToolContext(mode="guest", trace_id="t3", search=service,
-                                                    search_keys=["k"]))
-    assert len(client.calls) == 2  # cached afterwards
+    await SEARCH.run({"query": "same"}, ToolContext(mode="guest", trace_id="t", search=service,
+                                                    search_keys=["k"], turn=turn))
+    assert len(client.calls) == 2  # cached afterwards, in the same message

@@ -36,7 +36,6 @@ from app.dependencies import (
     get_state_store,
     get_stream_store,
 )
-from app.orchestration import composer as composer_module
 from app.orchestration import coordinator, worker
 from app.orchestration.budget import spend_keys
 from app.orchestration.principal import csrf_token
@@ -63,7 +62,7 @@ from app.providers import (
     Route,
     Usage,
 )
-from app.providers.fake import Slow
+from app.providers.fake import Held, Slow
 from app.routers import chat
 from app.routers.errors import ApiError, api_error_handler
 from app.storage.deletion import hold_photo, keep_photo, retry_deletions
@@ -174,7 +173,7 @@ async def _post(app, principal, payload, image=None, csrf=True, origin=APP):
         headers["x-csrf-token"] = csrf_token(principal.raw_session_id, cfg)
     cookies = {cfg.session_cookie: principal.raw_session_id} if principal else {}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://testserver", timeout=30,
+                                 base_url="http://testserver", timeout=None,
                                  cookies=cookies) as client:
         return await client.post("/agents/chat/stream", content=form(payload, image),
                                  headers=headers)
@@ -698,8 +697,8 @@ async def test_a_dropped_connection_does_not_stop_the_request(store, async_engin
              "headers": headers, "client": ("203.0.113.7", 5000),
              "server": ("testserver", 80)}
     task = asyncio.create_task(app(scope, receive, send))
-    assert (await asyncio.wait_for(received.get(), 5))["status"] == 200
-    first = await asyncio.wait_for(received.get(), 5)
+    assert (await received.get())["status"] == 200
+    first = await received.get()
     assert b"event: accepted" in first["body"]
     disconnect.set()  # the phone switches networks
     await task
@@ -712,13 +711,17 @@ async def test_a_dropped_connection_does_not_stop_the_request(store, async_engin
 
 
 async def test_a_planned_restart_lets_running_requests_finish(store, async_engine):
-    models = Models(router=[_route("physical")], physical=[Slow(0.3, _physical("plank"))])
+    coach = Held(_physical("plank"))
+    models = Models(router=[_route("physical")], physical=[coach])
     app = _app(store, async_engine, models)
     me, other = await guest(store), await guest(store, "ipk-b")
     running = asyncio.create_task(_post(app, me, _payload()))
-    while not worker.running():
-        await asyncio.sleep(0.01)
-    await worker.drain()
+    await coach.started.wait()  # the request is running in the worker
+    drained = asyncio.create_task(worker.drain())
+    await asyncio.sleep(0)
+    assert not drained.done()  # the drain waits for it
+    coach.go.set()
+    await drained
     assert _names(_events(await running))[-1] == "done"
     refused = await _post(app, other, _payload())
     assert refused.status_code == 503 and refused.json()["code"] == "server_busy"
@@ -755,10 +758,15 @@ async def test_a_job_stuck_in_a_worker_thread_is_cancelled_too(store, async_engi
     store's own limits end it, R22)."""
     monkeypatch.setattr(worker, "DEADLINE_GRACE_S", 0.2)
     monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.2)
-    release = threading.Event()
+    release, returned = threading.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def blocks():
+        release.wait()
+        loop.call_soon_threadsafe(returned.set)
 
     async def waits_in_a_thread(job, services):
-        await anyio.to_thread.run_sync(lambda: release.wait(30))
+        await anyio.to_thread.run_sync(blocks)
 
     monkeypatch.setattr(worker, "run_chat", waits_in_a_thread)
     try:
@@ -768,7 +776,7 @@ async def test_a_job_stuck_in_a_worker_thread_is_cancelled_too(store, async_engi
         release.set()  # let the abandoned thread end before the test's loop does
     assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "unavailable"
     await worker.settle()
-    await asyncio.sleep(0.1)
+    await returned.wait()  # the abandoned thread ended before the test's loop does
 
 
 async def test_a_timeout_of_the_jobs_own_is_not_taken_for_the_deadline_scope(
@@ -790,7 +798,7 @@ async def test_a_job_that_ends_within_the_grace_is_not_cut_off(store, async_engi
     monkeypatch.setattr(coordinator, "REQUEST_DEADLINE_S", 0.2)
 
     async def late_but_whole(job, services):
-        await asyncio.sleep(0.4)  # past the deadline, inside the grace
+        await asyncio.sleep(0.4)  # past the deadline, inside the grace; clock: test_slow_peer
         await job.composer.error("busy")
 
     monkeypatch.setattr(worker, "run_chat", late_but_whole)
@@ -799,46 +807,13 @@ async def test_a_job_that_ends_within_the_grace_is_not_cut_off(store, async_engi
     assert _names(events) == ["accepted", "error"] and events[-1][1]["code"] == "busy"
 
 
-async def test_a_long_request_keeps_its_lease_and_says_it_is_still_working(
-        store, async_engine, monkeypatch):
-    monkeypatch.setattr(worker, "HEARTBEAT_S", 0.05)
-    monkeypatch.setattr(composer_module, "STILL_WORKING_S", 0.1)
-    renewed = []
-    real = store.renew_leases
-
-    async def renew(trace_id):
-        renewed.append(trace_id)
-        await real(trace_id)
-
-    monkeypatch.setattr(store, "renew_leases", renew)
-    models = Models(router=[_route("physical")], physical=[Slow(0.35, _physical("plank"))])
+async def test_a_retried_coach_call_says_it_is_still_working(store, async_engine):
+    """E097 #4: the step goes when the retry starts, not after a quiet spell."""
+    models = Models(router=[_route("physical")],
+                    physical=[ProviderUnavailable("503", "openai"), _physical("plank")])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload()))
-    assert "step:still_working" in _names(events)
-    assert len(renewed) >= 3
-
-
-async def test_a_failed_helper_never_keeps_the_lease_or_the_trace(store, async_engine,
-                                                                  monkeypatch):
-    """CI, break suite seed 79: the still_working task died with StreamEnded, and the
-    cleanup that awaited it stopped before freeing the lease and writing the trace."""
-    async def broken(self):
-        raise composer_module.StreamEnded("still_working after the end")
-
-    monkeypatch.setattr(composer_module.Composer, "still_working", broken)
-    models = Models(router=[_route("physical")], physical=[_physical("plank")])
-    events = _events(await _post(_app(store, async_engine, models), await guest(store),
-                                 _payload()))
-    await _settled()
-    assert _names(events)[-1] == "done"
-    assert await sql(async_engine, "SELECT count(*) FROM inflight_leases") == [(0,)]
-    trace_id = events[-1][1]["trace_id"]
-    for _ in range(100):  # written after the response
-        if await sql(async_engine, "SELECT 1 FROM traces WHERE trace_id = :t", t=trace_id):
-            break
-        await asyncio.sleep(0.02)
-    else:
-        raise AssertionError("no trace stored")
+    assert "step:still_working" in _names(events) and _names(events)[-1] == "done"
 
 
 def test_the_crisis_note_is_guidance_for_the_coach_only():
@@ -1115,13 +1090,14 @@ async def test_a_request_past_its_deadline_stops_its_coaches(store, async_engine
         answered.append(call)
         return _physical("glute_bridge")
 
-    models = Models(router=[_route("physical", "mental")], physical=[Slow(1, late)],
-                    mental=[Slow(1, _mental())])
+    physical, mental = Held(late), Held(_mental())  # calls that would run for ever
+    models = Models(router=[_route("physical", "mental")], physical=[physical],
+                    mental=[mental])
     events = _events(await _post(_app(store, async_engine, models), await guest(store),
                                  _payload("a workout and help with stress")))
     await _settled()
     assert events[-1][0] == "error"
-    await asyncio.sleep(1.2)
+    assert physical.ended.is_set() and mental.ended.is_set()  # both calls were ended
     assert answered == []
 
 
@@ -1181,7 +1157,7 @@ async def test_a_job_ended_any_other_way_ends_its_streams_at_once(store, async_e
 
 async def test_a_job_cancelled_before_it_starts_ends_its_stream():
     live = LiveSink()
-    task = worker.spawn(asyncio.sleep(10), live, None, "tr_never")
+    task = worker.spawn(asyncio.sleep(10), live, None, "tr_never")  # clock: test_slow_peer
     task.cancel()
     events = [event async for event in live.events()]
     assert await worker.settle() == [f"{task.get_name()}: cancelled"]

@@ -79,19 +79,44 @@ ALLERGEN_CONFLICTS = {
 # The danda (।) ends a Hindi sentence: without it one blocked mention took the paragraph
 SENTENCE_SPLIT = re.compile(r"((?<=[.!?…।])\s+|\n+)")
 SPACES = re.compile(r"[ \t]{2,}")
-SPACE_BEFORE_PUNCT = re.compile(r" +([.,;:!?])")
+# Each link pattern starts a match only where an earlier start couldn't have matched the
+# same text, so a long run (spaces, "a.a.a.", "[[[") is scanned once, not once per start: the
+# model's reply is the input, and a run of spaces is few tokens (R24, D101)
+SPACE_BEFORE_PUNCT = re.compile(r"(?<! ) +([.,;:!?])")
 
-MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+MARKDOWN_LINK = re.compile(r"!?\[([^\[\]]*)\]\([^)]*\)")  # a label holds no "["
 AUTOLINK = re.compile(r"<(?:https?://|mailto:)[^>]*>", re.IGNORECASE)
 # A link never ends in sentence punctuation, so "see x.com." keeps its full stop
 _LINK_TAIL = r"""(?:[^\s<>]*[^\s<>.,;:!?)\]'"])?"""
 URL = re.compile(r"(?:https?://|www\.)" + _LINK_TAIL, re.IGNORECASE)
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 BARE_DOMAIN = re.compile(
-    r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|in|co|info|biz|xyz|app|ly|me|gov|edu|ai|dev"
+    r"\b(?:[a-z0-9-]++\.)+(?:com|net|org|io|in|co|info|biz|xyz|app"
+    r"|ly|me|gov|edu|ai|dev"
     r"|link|site|online|top|club|shop|uk|us)\b(?:/" + _LINK_TAIL + ")?",
     re.IGNORECASE,
 )
+_DOMAIN_START = re.compile(r"\b(?=[a-z0-9-])", re.IGNORECASE)
+# How far a start's labels reach: a later start inside them can only end where it could
+_DOMAIN_WALK = re.compile(r"(?:[a-z0-9-]+\.)*[a-z0-9-]*", re.IGNORECASE)
+
+
+def _bare_domains(text: str, drop: Callable[[re.Match[str]], str]) -> str:
+    """`BARE_DOMAIN.sub(drop, text)`, skipping the starts inside a failed start's labels:
+    "a.a.a." is walked once, not once per label (R24, D101)."""
+    parts, done, walked = [], 0, 0
+    for start in _DOMAIN_START.finditer(text):
+        at = start.start()
+        if at < done or at < walked:
+            continue
+        found = BARE_DOMAIN.match(text, at)
+        if found is None:
+            walked = _DOMAIN_WALK.match(text, at).end()  # type: ignore[union-attr]
+            continue
+        parts += [text[done:at], drop(found)]
+        done = found.end()
+    parts.append(text[done:])
+    return "".join(parts)
 # "ho gaye" is left out: "log" is also "people" ("kai log ho gaye"). Devanagari has no
 # closing \b: a word ending in a vowel sign has no boundary there in `re`
 # Live, 9 Nov 2026: "your walk is noted", "dal chawal record hua", "walk confirm ho
@@ -438,9 +463,9 @@ def strip_links(text: str, allowed: AbstractSet[str] = frozenset(),
         return text
 
     text = MARKDOWN_LINK.sub(label, text)
-    for pattern in (AUTOLINK, URL, EMAIL, BARE_DOMAIN):
+    for pattern in (AUTOLINK, URL, EMAIL):
         text = pattern.sub(drop, text)
-    return text
+    return _bare_domains(text, drop)
 
 
 def prose_sentences(text: str) -> list[str]:

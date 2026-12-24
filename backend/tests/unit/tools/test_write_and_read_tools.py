@@ -57,6 +57,7 @@ async def test_a_time_the_person_gave_is_staged_with_it(account_ctx, lunchtime):
     out = await TOOLS["log_workout"].run(args, account_ctx)
     assert out["status"] == "staged"
     [staged] = account_ctx.staged_writes
+    # clock: test_data_time
     assert staged.at == (lunchtime - timedelta(days=1)).replace(hour=7, minute=0)
     assert not staged.time_guessed and not staged.waits
 

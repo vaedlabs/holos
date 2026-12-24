@@ -41,8 +41,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import limits
 from app.data import watch
-from app.data.state_store import StateStore
-from app.data.stream_store import StreamStore
+from app.data.state_store import PURGE_LEASES, StateStore
+from app.data.stream_store import StreamStore, held_s
 from app.observability import terms
 from app.observability.request_id import REQUEST_ID
 from app.storage.deletion import retry_deletions
@@ -51,18 +51,18 @@ from app.storage.retention import expire_photos
 
 log = logging.getLogger(__name__)
 
-INTERVAL_S = 120
+INTERVAL_S = 120  # clock: jobs_interval
 LOCK_KEY = 0x486F6C6F73  # "Holos": the job's advisory lock
-FAILURE_WINDOW = timedelta(minutes=5)
+FAILURE_WINDOW = timedelta(minutes=5)  # clock: data_rules
 FAILURE_SHARE = 0.10
 FAILURE_MIN_REQUESTS = 10  # below this, one or two failures are not a trend
-ACCOUNT_COUNTERS_KEPT = timedelta(days=1)  # the longest account window (C.12)
+ACCOUNT_COUNTERS_KEPT = timedelta(days=1)  # the longest account window (C.12); clock: data_rules
 
 _GUEST = "(starts_with(key, 'session:') OR starts_with(key, 'ip:'))"
 
 # name -> statement; each deletes the rows past their lifetime (C.11)
 _DELETES = {
-    "leases": "DELETE FROM inflight_leases WHERE expires_at < now()",
+    "leases": PURGE_LEASES,
     # A waiting entry has no expiry (NULL); a decided one is kept a day
     "pending_writes": "DELETE FROM pending_writes WHERE expires_at <= now()",
     "invites": "DELETE FROM invites WHERE expires_at <= now()",
@@ -134,7 +134,8 @@ class Jobs:
     async def _delete(self, sql: str) -> int:
         async with self.engine.begin() as conn:
             result = await conn.execute(text(sql), {
-                "guest": limits.GUEST_SESSION_TTL, "account": ACCOUNT_COUNTERS_KEPT})
+                "guest": limits.GUEST_SESSION_TTL, "account": ACCOUNT_COUNTERS_KEPT,
+                "held": held_s()})
         return result.rowcount
 
     async def _streams(self) -> int:
@@ -170,12 +171,12 @@ class Jobs:
 
 async def loop(jobs: Jobs, interval_s: float = INTERVAL_S,
                sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
-    while True:
+    while True:  # ends: stop()'s cancel
         try:
             await jobs.run_once()
         except Exception:  # the database is down: try again next time
             log.exception("job run failed")
-        await sleep(interval_s)
+        await sleep(interval_s)  # clock: jobs_interval
 
 
 def start(jobs: Jobs) -> asyncio.Task:

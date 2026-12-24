@@ -20,12 +20,13 @@ failures:
     layer: provider
     what: The provider answers 429 with a short Retry-After.
     cause: rate_limited
-    handling: Retried after the wait, at most twice, while the call's p95 still fits; bad for the breaker.
+    handling: Retried once after the wait it asks for (none of our own), while the call's p95 still fits; bad for the breaker; the person gets a still_working step.
     person_sees: Their answer, a little later.
     code: null
     tests:
-      - tests/unit/test_resilient.py::test_retries_retryable_errors
-      - tests/unit/test_resilient.py::test_backoff_doubles_and_retry_after_is_honoured_in_full
+      - tests/unit/test_resilient.py::test_retries_retryable_errors_once_at_once
+      - tests/unit/test_resilient.py::test_a_retry_after_is_honoured_in_full
+      - tests/unit/test_resilient.py::test_a_retry_or_the_fallback_tells_the_person_it_is_still_working
       - tests/contract/test_providers.py::test_http_errors_map
       - tests/unit/test_openai_stream_errors.py::test_a_plain_rate_limit_is_still_retried
     seen_live: null
@@ -45,7 +46,7 @@ failures:
     layer: provider
     what: The provider refuses our account, not the request - the API key is rejected (401/403) or the account is out of credit (OpenAI 429 insufficient_quota, or mid-stream an error event of type insufficient_quota, code credit_balance_exhausted).
     cause: account
-    handling: Not retried; the breaker opens at once for 5 minutes and one ALERT line is logged; a fallback route may still run; new messages are refused at admission until a trial call succeeds.
+    handling: Not retried; the breaker opens at once and one ALERT line is logged; a fallback route may still run; the next request is a trial call, and new messages are refused at admission while it runs.
     person_sees: Holos can't reach its AI service right now. Please try again later.
     code: service_unavailable
     tests:
@@ -54,7 +55,7 @@ failures:
       - tests/contract/test_providers.py::test_a_rejected_key_is_an_account_failure
       - tests/unit/test_resilient.py::test_an_account_failure_opens_the_breaker_at_once_and_alerts
       - tests/unit/test_resilient.py::test_an_account_failure_still_tries_the_fallback
-      - tests/unit/test_resilient.py::test_after_its_cooldown_a_good_trial_closes_an_account_breaker
+      - tests/unit/test_resilient.py::test_the_next_call_is_an_account_breakers_trial_and_a_good_one_closes_it
       - tests/integration/test_admission.py::test_an_account_failure_refuses_with_its_own_message
       - tests/integration/test_chat.py::test_an_account_failure_says_the_service_is_unreachable
       - tests/integration/test_chat.py::test_an_account_failure_at_a_coach_says_the_same
@@ -68,8 +69,8 @@ failures:
     person_sees: Their answer, or the coach is unavailable.
     code: unavailable
     tests:
-      - tests/unit/test_resilient.py::test_retries_retryable_errors
-      - tests/unit/test_resilient.py::test_at_most_two_retries_then_fallback
+      - tests/unit/test_resilient.py::test_retries_retryable_errors_once_at_once
+      - tests/unit/test_resilient.py::test_at_most_one_retry_then_fallback
       - tests/contract/test_providers.py::test_http_errors_map
     seen_live: null
 
@@ -103,7 +104,7 @@ failures:
     person_sees: Their answer, or the coach is unavailable.
     code: unavailable
     tests:
-      - tests/unit/test_resilient.py::test_retries_retryable_errors
+      - tests/unit/test_resilient.py::test_retries_retryable_errors_once_at_once
     seen_live: null
 
   - id: provider.no_time_left
@@ -139,50 +140,63 @@ failures:
       - tests/unit/test_openai_stream_errors.py::test_a_stream_that_ends_without_a_reply_is_retryable
     seen_live: null
 
-  - id: provider.no_first_output
+  - id: provider.no_headers
     layer: provider
-    what: A streaming call writes nothing within 20 s.
-    cause: no_first_output
+    what: A streaming call gets no response headers within 20 s (D100, the silent stage).
+    cause: no_headers
     handling: A stall - retried; a backup call may already be running; bad for the breaker.
     person_sees: Their answer, or the coach is unavailable.
     code: unavailable
     tests:
-      - tests/unit/test_resilient.py::test_no_first_output_is_a_stall_and_is_retried
+      - tests/unit/test_resilient.py::test_no_headers_is_a_stall_and_is_retried
       - tests/unit/test_resilient.py::test_a_stall_is_bad_for_the_breaker
+    seen_live: null
+
+  - id: provider.no_first_output
+    layer: provider
+    what: Before R24, a streaming call that wrote nothing within 20 s.
+    cause: no_first_output
+    handling: No longer raised; kept for traces stored before R24. Its case is now no_headers, or the gap rule after them.
+    person_sees: Their answer, or the coach is unavailable.
+    code: unavailable
+    tests:
+      - tests/unit/test_trace.py::test_causes_from_before_r24_are_still_read
     seen_live: null
 
   - id: provider.output_stopped
     layer: provider
-    what: A streaming reply stops writing for 5 s.
+    what: A streaming call that answered sends no event for 5 s.
     cause: output_stopped
     handling: A stall - retried.
     person_sees: Their answer, or the coach is unavailable.
     code: unavailable
     tests:
-      - tests/unit/test_resilient.py::test_output_that_stops_is_a_stall
+      - tests/unit/test_resilient.py::test_events_that_stop_are_a_stall
+      - tests/unit/test_resilient.py::test_after_the_headers_the_gap_rule_applies_before_any_output
     seen_live: null
 
   - id: provider.deadline_writing
     layer: provider
-    what: Our deadline arrives while the reply is still being written.
+    what: Before R24, our deadline arriving while the reply was still being written.
     cause: deadline_writing
-    handling: Cut at the deadline; not blamed on the provider.
-    person_sees: The coach is unavailable.
-    code: unavailable
+    handling: No longer happens - a call that has answered is never cut at its deadline (E097 #6); kept for traces stored before R24.
+    person_sees: Their answer.
+    code: null
     tests:
-      - tests/unit/test_resilient.py::test_the_deadline_cuts_a_writing_call_without_blaming_the_provider
+      - tests/unit/test_resilient.py::test_the_deadline_never_cuts_a_call_that_has_answered
+      - tests/unit/test_trace.py::test_causes_from_before_r24_are_still_read
     seen_live: "2026-11-07: router, first output at 4.9 s of 5 s (Part D)"
 
   - id: provider.slow_backup
     layer: provider
     what: A call is slower than its kind's live p90; a backup call is sent and one of the two wins.
     cause: cancelled
-    handling: The loser is cancelled and charged at the winner's usage; at most 10% of calls get a backup.
+    handling: The loser is cancelled and charged at the winner's usage; at most 10% of the last 200 calls are backups; a streaming call that has answered gets none.
     person_sees: Their answer.
     code: null
     tests:
       - tests/unit/test_resilient.py::test_a_slow_call_gets_a_backup_and_the_first_reply_wins
-      - tests/unit/test_resilient.py::test_backups_are_capped_at_a_tenth_of_the_last_minutes_calls
+      - tests/unit/test_resilient.py::test_backups_are_capped_at_a_tenth_of_the_last_200_calls
       - tests/unit/test_resilient.py::test_cancelling_the_request_cancels_both_calls_and_frees_their_slots
     seen_live: "2026-11-07: 6 backups in 100 router calls, 1 won (Part D)"
 
@@ -190,13 +204,14 @@ failures:
     layer: provider
     what: The provider's breaker is open after repeated failures.
     cause: circuit_open
-    handling: Calls fail fast and go to the fallback; admission refuses new messages until the trial call.
+    handling: Opens after 5 bad calls in a row; the next call is its one trial, and while it runs calls fail fast and go to the fallback and admission refuses new messages.
     person_sees: Holos is busy right now. Please try again in a few seconds.
     code: server_busy
     tests:
-      - tests/unit/test_resilient.py::test_breaker_opens_after_five_bad_calls_in_sixty_seconds
-      - tests/unit/test_resilient.py::test_half_open_after_thirty_seconds_then_close_or_reopen
-      - tests/integration/test_admission.py::test_an_open_provider_breaker_is_503_until_its_trial_call
+      - tests/unit/test_resilient.py::test_breaker_opens_after_five_bad_calls_in_a_row
+      - tests/unit/test_resilient.py::test_while_the_trial_runs_other_calls_fail_fast_and_go_to_the_fallback
+      - tests/unit/test_resilient.py::test_one_trial_at_a_time_then_close_or_reopen
+      - tests/integration/test_admission.py::test_an_open_provider_breaker_is_503_while_its_trial_call_runs
     seen_live: null
 
   - id: provider.queue_full
@@ -438,7 +453,7 @@ failures:
     layer: stream
     what: The phone loses its connection mid-answer.
     cause: none
-    handling: The request keeps running; a reconnect replays the saved events, then follows live ones.
+    handling: The request keeps running; the browser reconnects at once (offline, on its online event, R24), and the reconnect replays the saved events, then follows live ones. Browser tests in frontend/tests/unit/stream.test.js and frontend/tests/e2e/cut.spec.js.
     person_sees: The rest of the answer.
     code: null
     tests:
@@ -451,12 +466,13 @@ failures:
     layer: process
     what: The process running a request dies.
     cause: none
-    handling: Its heartbeat stops; the next reconnect ends it as interrupted, once.
+    handling: Its worker lock goes with its connection, however it dies (even SIGKILL); a follower waiting on that lock ends the request as interrupted at once, once (R24).
     person_sees: Your answer was interrupted. Tap to try again.
     code: interrupted
     tests:
       - tests/integration/test_reconnect.py::test_a_request_whose_worker_died_ends_as_interrupted
       - tests/integration/test_stream_store.py::test_a_worker_and_an_interrupt_racing_leave_one_end
+      - tests/integration/test_process_kill.py::test_a_killed_workers_request_ends_as_interrupted_at_once
     seen_live: null
 
   - id: stream.saved_after_all
@@ -545,6 +561,8 @@ failures:
       - tests/unit/tools/test_web_search.py::test_timeout_returns_unavailable_and_counts_the_credit
       - tests/unit/tools/test_web_search.py::test_provider_error_returns_unavailable_and_counts_the_credit
       - tests/unit/tools/test_web_search.py::test_unexpected_response_shape_is_unavailable_not_a_crash
+      - tests/unit/test_outside_down.py::test_search_refused_is_unavailable_at_once
+      - tests/unit/test_outside_down.py::test_search_closed_or_silent_is_unavailable
     seen_live: null
 
   - id: tools.search_cap
@@ -701,6 +719,18 @@ failures:
       - tests/integration/test_database_silent.py::test_a_statement_past_the_limit_of_work_a_person_waits_for
     seen_live: null
 
+  - id: data.connections_killed
+    layer: data
+    what: Postgres ends the process's connections (pg_terminate_backend, a restart, a failover) while it stays up.
+    cause: none
+    handling: Each is an error the moment it's used, never a wait. With the worker lock's connection, its jobs are cancelled at once and the next request takes a new lock; with only the work's, the pool reconnects and the turn goes on (R24).
+    person_sees: The coach is unavailable right now. Please try again. (with the lock's; nothing otherwise)
+    code: unavailable
+    tests:
+      - tests/integration/test_database_killed.py::test_connections_killed_mid_coach_call
+      - tests/integration/test_database_silent.py::test_a_killed_backend_is_an_error_at_once
+    seen_live: null
+
   - id: data.confirm_race
     layer: data
     what: Two confirms of one entry at once, or its save fails.
@@ -726,13 +756,15 @@ failures:
 
   - id: data.left_behind
     layer: data
-    what: A crashed request leaves its lease or slots behind.
+    what: A crashed or frozen process leaves its leases or slots behind.
     cause: none
-    handling: They expire after 60 s and are taken over.
+    handling: A crashed process's go at once, with its lock; a frozen one's after the request deadline (95 s); then they are taken over.
     person_sees: Your last message is still being answered, until then.
     code: busy
     tests:
-      - tests/integration/test_admission.py::test_a_crashed_request_frees_its_lease_after_60_seconds
+      - tests/integration/test_admission.py::test_a_crashed_process_frees_its_leases_at_once
+      - tests/integration/test_process_kill.py::test_a_killed_workers_lease_is_free_at_once
+      - tests/integration/test_admission.py::test_a_frozen_workers_lease_is_free_after_the_request_deadline
       - tests/integration/test_admission.py::test_slots_left_by_crashed_requests_are_taken_over
     seen_live: null
 
@@ -748,6 +780,9 @@ failures:
     tests:
       - tests/integration/test_chat.py::test_a_photo_storage_failure_keeps_the_turn
       - tests/unit/test_image_store.py::test_the_store_client_ends_a_silent_store_by_its_own_limits
+      - tests/unit/test_outside_down.py::test_photo_store_refused_is_an_error_at_once
+      - tests/unit/test_outside_down.py::test_photo_store_closed_or_silent_is_an_error_after_one_retry_at_once
+      - tests/unit/test_outside_down.py::test_only_the_stores_own_failure_is_retried
     seen_live: null
 
   - id: storage.turn_not_saved
@@ -789,6 +824,8 @@ failures:
     code: turnstile_unavailable
     tests:
       - tests/integration/test_sessions.py::test_turnstile_unavailable_fails_closed_with_503
+      - tests/unit/test_outside_down.py::test_turnstile_refused_fails_closed_at_once
+      - tests/unit/test_outside_down.py::test_turnstile_closed_or_silent_fails_closed
     seen_live: null
 
   # --- Safety ---

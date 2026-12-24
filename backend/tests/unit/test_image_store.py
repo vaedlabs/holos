@@ -124,6 +124,7 @@ def test_the_store_client_ends_a_silent_store_by_its_own_limits():
 
     cfg = s3_client(SimpleNamespace(url="https://r2.invalid", key="k", secret="s",
                                     region="auto")).meta.config
+    # clock: test_scaled_limit
     assert (cfg.connect_timeout, cfg.read_timeout) == (S3_CONNECT_TIMEOUT_S, S3_READ_TIMEOUT_S)
-    assert cfg.retries["total_max_attempts"] == S3_RETRIES + 1  # the first try counts
+    assert cfg.retries["total_max_attempts"] == 1  # boto3 retries none: S3ImageStore does
     assert (S3_CONNECT_TIMEOUT_S + S3_READ_TIMEOUT_S) * (S3_RETRIES + 1) <= 30
