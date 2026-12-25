@@ -492,9 +492,12 @@ async def test_a_slow_success_counts_as_bad():
 
 
 async def test_our_own_short_deadlines_dont_count_against_the_provider():
-    # Live, 28 Oct 2026: five calls cut at 0.5-3 s deadlines opened the breaker
+    # Live, 28 Oct 2026: five calls cut at 0.5-3 s deadlines opened the breaker.
+    # Fake clock: the cut still comes from the real 0.05 s timeout, but the time the breaker
+    # judges is the clock's, always under p99; a stalled CI runner had made one 438 ms (PR #54)
     breakers = Breakers()
-    rp, _, _, _, clock = _make([Slow(1, OK)] * 6, breakers=breakers, real_time=True)
+    # 12 steps: a stall past p90 starts a backup call, which needs a step of its own
+    rp, _, _, _, clock = _make([Slow(1, OK)] * 12, breakers=breakers)
     for _ in range(6):
         with pytest.raises(ProviderTimeout):
             await rp.generate(MSG, plan=_plan(clock, left=0.05, speed=FAST))
